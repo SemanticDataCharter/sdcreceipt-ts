@@ -20,11 +20,11 @@ import { ConditionError, conditionHash, project } from './condition.js';
 import { strictParse } from './json.js';
 import { KeyError, KeySet, loadKeySet } from './keys.js';
 import { loadPrivateKey, PartyError, signTrigger } from './party.js';
-import { checkEndpoint, settle, SettleError, SettleRejected, splitResponse } from './settle.js';
+import { checkEndpoint, checkIdempotencyKey, newIdempotencyKey, settle, SettleError, SettleRejected, splitResponse } from './settle.js';
 import { CHAIN_CEILING, verify, verifyChain } from './verify.js';
 
 export const SERVER_NAME = 'sdcreceipt-ts';
-export const SERVER_VERSION = '4.2.0';
+export const SERVER_VERSION = '4.3.0';
 /** Newest revision implemented; `initialize` negotiates rather than asserting. */
 export const MCP_PROTOCOL_VERSION = '2025-11-25';
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-11-25'];
@@ -126,6 +126,13 @@ export const TOOLS = [
             'verifier check a signature without asking the issuer.',
         },
         previous_receipt_id: { type: 'string', description: 'Optional. Chain onto an earlier settlement.' },
+        idempotency_key: {
+          type: 'string',
+          description:
+            'Optional, 1 to 255 printable ASCII characters. Sent as the Idempotency-Key header: a repeated request with the same ' +
+            'key returns the first response. Supply your own so a retry of this call can reuse it; generated when omitted, and ' +
+            'returned in the result and in any error after the retries run out.',
+        },
       },
       required: ['payload', 'target_state', 'condition', 'parties'],
     },
@@ -276,6 +283,15 @@ export const HANDLERS: Record<string, (args: Record<string, unknown>) => Promise
     if (args.previous_receipt_id !== undefined && typeof args.previous_receipt_id !== 'string') {
       throw new ToolError('`previous_receipt_id` must be a string.');
     }
+    if (args.idempotency_key !== undefined && typeof args.idempotency_key !== 'string') {
+      throw new ToolError('`idempotency_key` must be a string.');
+    }
+    let key: string;
+    try {
+      key = args.idempotency_key ? checkIdempotencyKey(args.idempotency_key) : newIdempotencyKey();
+    } catch (e) {
+      throw new ToolError((e as Error).message);
+    }
     let answer: Record<string, unknown>;
     try {
       answer = await settle(args.payload, {
@@ -286,6 +302,7 @@ export const HANDLERS: Record<string, (args: Record<string, unknown>) => Promise
         condition: args.condition,
         parties: args.parties as string[],
         previousReceiptId: args.previous_receipt_id as string | undefined,
+        idempotencyKey: key,
       });
     } catch (e) {
       // A refused transition is the recoverable failure: returned as a result, so the calling model
@@ -295,6 +312,7 @@ export const HANDLERS: Record<string, (args: Record<string, unknown>) => Promise
           settled: false,
           rejected: true,
           error: e.message,
+          idempotency_key: key,
           current_state: e.currentState,
           allowed_transitions: e.allowed,
           workflow: e.workflow,
@@ -312,6 +330,7 @@ export const HANDLERS: Record<string, (args: Record<string, unknown>) => Promise
     const inReceipt = (isObject(receipt.governance) ? receipt.governance : {}) as Record<string, unknown>;
     const result: Record<string, unknown> = {
       settled: true,
+      idempotency_key: key,
       receipt,
       decision: governance.decision ?? inReceipt.decision ?? null,
       settleable: governance.settleable ?? null,

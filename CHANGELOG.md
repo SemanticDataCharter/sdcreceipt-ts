@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+## [4.3.0] - 2026-12-05
+
+Ports sdcreceipt 4.6.0: settle accepts an Idempotency-Key header. No Receipt format change.
+Release tags are signed from this release on.
+
+### Added
+
+- **Idempotency-Key on `settle`.** Settle accepts an Idempotency-Key header; a repeated request with
+  the same key returns the first response. `settle` takes `idempotencyKey` and generates one per call
+  when it is omitted. Every retry inside the call (a timeout, a dropped connection, a 5xx, a 409 while
+  the first attempt is still running, honouring `Retry-After`) resends the same key and the same bytes.
+- **`settle --idempotency-key KEY`** on the command line; a new key per run when omitted.
+- **MCP `settle`:** optional `idempotency_key`; the result carries the key used.
+- **`SettleError.code`:** the issuer's error code when it sent one. `checkIdempotencyKey`,
+  `newIdempotencyKey` and `IDEMPOTENCY_HEADER` are exported.
+
 ## [4.2.0] - 2026-11-17
 
 Ports sdcreceipt 4.5.0: the Settlement Condition projection. No Receipt format change.

@@ -20,7 +20,7 @@ import { parseArgs } from 'node:util';
 import { strictParse } from './json.js';
 import { assembleKeys, KeyError, type Role } from './keys.js';
 import { configureFromOptions, runStdio, SERVER_VERSION } from './mcp.js';
-import { DEFAULT_ENDPOINT, payloadCurrentState, settle, SettleError, SettleRejected, splitResponse } from './settle.js';
+import { checkIdempotencyKey, DEFAULT_ENDPOINT, newIdempotencyKey, payloadCurrentState, settle, SettleError, SettleRejected, splitResponse } from './settle.js';
 import { verify, verifyChain } from './verify.js';
 
 const USAGE = `usage: sdcreceipt-ts [mcp | verify | settle | condition | --version | --help]
@@ -29,8 +29,9 @@ const USAGE = `usage: sdcreceipt-ts [mcp | verify | settle | condition | --versi
       Run every check of the VSL verification procedure. Exit 0 VERIFIED, 1 NOT VERIFIED, 2 usage.
       --chain: the earlier Receipts held (a directory of *.json, or one file); previous_hash is followed to the head.
   settle PAYLOAD --target-state S --condition JSON --party URI --party URI [--current-state S] [--previous ID]
-         [--endpoint URL] [--out FILE]
+         [--endpoint URL] [--idempotency-key KEY] [--out FILE]
       Ask a VSL issuer to issue a Receipt. Needs a token in SDCRECEIPT_TOKEN. Writes the Receipt to --out or stdout.
+      --idempotency-key: a repeated request with the same key returns the first response (default: a new key per run).
   condition RECORD --cluster CT_ID [--out FILE] [--canonical]
       Project a Settlement Condition record (sdc-settlement-condition/1) and print its condition_hash. Does not validate
       the record. --out writes the projection, to settle with as --condition; --canonical prints its RFC 8785 text too.
@@ -140,6 +141,7 @@ async function cmdSettle(argv: string[]): Promise<number> {
       party: { type: 'string', multiple: true },
       previous: { type: 'string' },
       endpoint: { type: 'string' },
+      'idempotency-key': { type: 'string' },
       out: { type: 'string' },
     },
   });
@@ -171,6 +173,14 @@ async function cmdSettle(argv: string[]): Promise<number> {
         `${JSON.stringify(declared)}; the issuer treats the payload as authoritative.\n`,
     );
   }
+  // One key per run, reused by every retry inside settle(). Given with --idempotency-key, running the
+  // same command again returns the first response.
+  let idempotencyKey: string;
+  try {
+    idempotencyKey = values['idempotency-key'] !== undefined ? checkIdempotencyKey(values['idempotency-key']) : newIdempotencyKey();
+  } catch (e) {
+    throw new UsageError((e as Error).message);
+  }
   let answer: Record<string, unknown>;
   try {
     answer = await settle(payload, {
@@ -181,6 +191,7 @@ async function cmdSettle(argv: string[]): Promise<number> {
       condition: condition as Record<string, unknown>,
       parties: values.party ?? [],
       previousReceiptId: values.previous,
+      idempotencyKey,
     });
   } catch (e) {
     if (e instanceof SettleRejected) {
