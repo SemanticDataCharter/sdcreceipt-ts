@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+## [4.3.0] - 2026-12-05
+
+Ports sdcreceipt 4.6.0: settle accepts an Idempotency-Key header. No Receipt format change.
+Release tags are signed from this release on.
+
 ### Added
 
 - **Idempotency-Key on `settle`.** Settle accepts an Idempotency-Key header; a repeated request with
