@@ -10,7 +10,18 @@ export { KeySet, KeyError, loadKeySet, assembleKeys, publicKeyFromPem, parseInst
 export type { PublicKey, Alg, Role, KeyWindow } from './keys.js';
 export { generateKey, privateKeyPem, publicKeyPem, loadPrivateKey, keyDocument, publicationPath, signTrigger, PartyError } from './party.js';
 export type { Trigger } from './party.js';
-export { settle, splitResponse, payloadCurrentState, checkEndpoint, SettleError, SettleRejected, DEFAULT_ENDPOINT } from './settle.js';
+export {
+  settle,
+  splitResponse,
+  payloadCurrentState,
+  checkEndpoint,
+  checkIdempotencyKey,
+  newIdempotencyKey,
+  SettleError,
+  SettleRejected,
+  DEFAULT_ENDPOINT,
+  IDEMPOTENCY_HEADER,
+} from './settle.js';
 export type { SettleOptions } from './settle.js';
 export { project as projectCondition, conditionHash, parse as parseConditionRecord, ConditionError, PROJECTION as CONDITION_PROJECTION } from './condition.js';
 export type { Projection as ConditionProjection, Terms as ConditionTerms, TermValue as ConditionTermValue } from './condition.js';

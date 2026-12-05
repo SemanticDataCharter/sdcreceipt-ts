@@ -103,6 +103,14 @@ Its guards are sdcreceipt's:
 - **A redirect** is refused rather than followed, so the token never reaches a host nobody checked.
 - **Two distinct parties** are required before anything is sent.
 
+Settle accepts an Idempotency-Key header; a repeated request with the same key returns the first
+response. `settle` sends one key per call and reuses it, with the same request bytes, on every retry
+after a timeout, a dropped connection or a 5xx, and while the issuer reports the first attempt still
+running. Pass `idempotencyKey` (1 to 255 printable ASCII characters) and call again with it to get
+the first response; when the retries run out, the error names the key. `--idempotency-key KEY` does
+the same on the command line, and the MCP tool takes `idempotency_key` and returns the key it used. A refusal from the issuer carries its code on
+`SettleError.code` (for example `idempotency_key_reused`).
+
 ### A Settlement Condition as the release condition
 
 When the release condition is a Settlement Condition record (the Business Documents library), every
