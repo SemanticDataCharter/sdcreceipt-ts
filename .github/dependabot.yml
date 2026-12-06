@@ -1,0 +1,15 @@
+# Dependabot keeps the workflow action pins (commit SHAs) current on dev,
+# where everything lands first; a bump reaches main through the normal dev-to-main PR and a tagged release.
+# mcp-publisher is pinned by URL and SHA-256 in the workflows, which Dependabot does not track: bump it by hand.
+version: 2
+updates:
+  - package-ecosystem: "github-actions"
+    directory: "/"
+    target-branch: "dev"
+    schedule:
+      interval: "weekly"
+      day: "monday"
+    groups:
+      actions:
+        patterns: ["*"]
+    labels: ["dependencies"]
