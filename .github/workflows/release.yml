@@ -17,7 +17,7 @@ jobs:
     env:
       RELEASE_KEY_FINGERPRINT: CE4B0D05B3609F85DFAE0EB1F1CB92D8CFA30F3B
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: The tag is signed by the release key
         run: |
@@ -37,10 +37,10 @@ jobs:
     needs: verify-tag
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Check out the conformance kit
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: SemanticDataCharter/sdcreceipt
           ref: ${{ env.KIT_REF }}
@@ -48,14 +48,14 @@ jobs:
           sparse-checkout: tests/conformance
 
       - name: Check out the canonicalization vectors
-        uses: actions/checkout@v7
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
         with:
           repository: SemanticDataCharter/sdcgovernance
           ref: ${{ env.VECTORS_REF }}
           path: sdcgovernance
           sparse-checkout: test-vectors
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
           cache: npm
@@ -83,9 +83,9 @@ jobs:
       id-token: write   # npm trusted publishing and provenance
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
-      - uses: actions/setup-node@v7
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7
         with:
           node-version: "24"
           registry-url: "https://registry.npmjs.org"
@@ -117,7 +117,7 @@ jobs:
       id-token: write   # GitHub OIDC for MCP Registry auth (io.github.SemanticDataCharter/*)
       contents: read
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Wait for npm to serve the version
         # The MCP registry checks the npm package before it registers; a new version can take
@@ -137,8 +137,16 @@ jobs:
           exit 1
 
       - name: Install mcp-publisher
+        # A pinned release, checked against its SHA-256 before it runs (the file GitHub lists for v1.8.21,
+        # linux amd64). To move to a new release, change both values together.
+        env:
+          MCP_PUBLISHER_VERSION: v1.8.21
+          MCP_PUBLISHER_SHA256: ca2e5b24e8fc2718be4bb58ab086b39b7d60c79840c24b2057bc3f36d6ab2a59
         run: |
-          curl -L "https://github.com/modelcontextprotocol/registry/releases/latest/download/mcp-publisher_$(uname -s | tr '[:upper:]' '[:lower:]')_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" | tar xz mcp-publisher
+          curl -fsSL -o mcp-publisher.tar.gz \
+            "https://github.com/modelcontextprotocol/registry/releases/download/${MCP_PUBLISHER_VERSION}/mcp-publisher_linux_amd64.tar.gz"
+          echo "${MCP_PUBLISHER_SHA256}  mcp-publisher.tar.gz" | sha256sum -c -
+          tar xzf mcp-publisher.tar.gz mcp-publisher
 
       - name: Authenticate to MCP Registry (GitHub OIDC)
         run: ./mcp-publisher login github-oidc
