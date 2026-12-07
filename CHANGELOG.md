@@ -2,6 +2,55 @@
 
 ## [Unreleased]
 
+## [4.4.0] - 2026-12-07
+
+A trigger is signed only for a Receipt that verifies against the issuer's key document. Ports
+sdcreceipt's stricter inputs and quoted MCP results. No Receipt format change.
+
+**Operator change:** the MCP server (`sdcreceipt-ts mcp`) offers `sign_trigger` only when started
+with `--issuer-keys`.
+
+### Changed
+
+- **Conformance kit 1.4:** all 15 condition cases, five of them the refused member shapes. CI pins the
+  kit to sdcreceipt `8ba557b`.
+
+- **Signing a trigger checks the Receipt first**, against the issuer's key document: its shape and
+  version, `receipt_hash`, and every issuer signature with its key's status and window. A Receipt
+  that does not verify, or whose decision is `DENY`, is refused. `receipt_id` and `condition_hash`
+  are read from the Receipt that verified.
+  - MCP: `sdcreceipt-ts mcp --issuer-keys FILE` (repeatable; a key_id two documents claim is
+    refused). `sign_trigger` is listed only when the server has both a signing key and issuer keys,
+    and refuses otherwise, naming `--issuer-keys`; issuer keys are not taken per call. Started with
+    `--key` and no `--issuer-keys`, the server says so on stderr. `sign_trigger` also accepts the
+    issuer's response around a Receipt, as `verify_receipt` does, and refuses one whose decision
+    there is `DENY`.
+  - Library: `signTrigger(key, receipt, keyId, { issuerKeys })`. Omitting `issuerKeys` signs without
+    the check and emits a `DeprecationWarning` (once per process); it will be required in 5.0.
+    `checkIssued(receipt, issuerKeys)` and `ISSUER_CHECKS` run the check on their own.
+
+- **Key documents:** a `verificationMethod` whose id is already held, from `keys` or an earlier
+  `verificationMethod`, is refused, as a repeat inside `keys` already was.
+- **ES256:** `verify` requires the stated key to be on P-256; a key on another curve in a hand-built
+  key map fails with "the stated key is not an ECDSA P-256 key".
+- **`settle`:** a 409 `idempotency_in_progress` is asked again at most 20 times
+  (`IN_PROGRESS_ATTEMPTS`) as well as within the time bound. A `Retry-After` that is empty,
+  unreadable, negative or not finite uses the default wait. Any other failure after the request may
+  have been sent is a `SettleError` naming the idempotency key.
+- **Settlement Condition records:** refused inside a member (and inside the leaf an adapter stands
+  for): text beside its elements, an element from a namespace other than none or SDC4, a value
+  element given twice, a value element other than `xdquantity-units` with elements inside it, and
+  nested members beside a value or an Exceptional Value. A NUL character is refused. A declared
+  encoding other than UTF-8 is refused with its own message, and a leading byte order mark is
+  dropped from a string as it is from bytes. UTF-16 input, with or without a byte order mark, is
+  refused.
+- **MCP results:** text from the arguments or the issuer is quoted under `user_text` (cut to 500
+  characters, cut fields under `truncated`) behind a `notice`; structural tokens and check names stay
+  in place, and `receipt`, `trigger`, `projection` and `canonical` are returned whole. An echoed
+  `notice`, `user_text` or `truncated` key is kept as `echoed_<key>`. A tool error is
+  `Tool execution error: ` with the message as a JSON string (cut to 1000 characters), then a notice.
+  The notices are sdcreceipt's, word for word.
+
 ## [4.3.0] - 2026-12-05
 
 Ports sdcreceipt 4.6.0: settle accepts an Idempotency-Key header. No Receipt format change.

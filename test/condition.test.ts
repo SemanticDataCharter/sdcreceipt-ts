@@ -10,7 +10,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { canonicalizeBytes, ConditionError, conditionHash, projectCondition, strictParse } from '../src/index.js';
+import { canonicalizeBytes, ConditionError, conditionHash, parseConditionRecord, projectCondition, strictParse } from '../src/index.js';
 import { handle } from '../src/mcp.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -19,9 +19,9 @@ const read = (f: string) => readFileSync(join(KIT, f), 'utf8');
 const manifest = strictParse(read('manifest.json')) as any;
 const cases: any[] = manifest.conditions ?? [];
 
-test('the kit carries the condition cases (1.3)', () => {
-  assert.equal(manifest.version, '1.3');
-  assert.equal(cases.length, 10);
+test('the kit carries the condition cases (1.3, 1.4)', () => {
+  assert.equal(manifest.version, '1.4');
+  assert.equal(cases.length, 15);
 });
 
 for (const c of cases) {
@@ -72,6 +72,96 @@ test('malformed or undeclared-entity records are refused', () => {
   }
   assert.throws(() => projectCondition(base.replace("encoding='UTF-8'", "encoding='ISO-8859-1'"), CLUSTER), ConditionError);
   assert.throws(() => projectCondition(new Uint8Array([0x3c, 0xff, 0xfe]), CLUSTER), ConditionError);
+});
+
+const ESCROW_VALUE = '<xdstring-value>42</xdstring-value>';
+const ADAPTER = '<sdc4:ms-agj9te9txytrohoedwnfq9bx>';
+const TARGET_LABEL = '<label>Settlement Target</label>';
+const Z = 'z'.repeat(24);
+
+/** Records the schema does not allow, which a projection would otherwise resolve one way or another. */
+const refusedInsideAMember: [string, string][] = [
+  ['a value element from another namespace', base.replace(ESCROW_VALUE, '<x:xdstring-value xmlns:x="urn:example:other">42</x:xdstring-value>')],
+  ['an element from another namespace beside the value', base.replace(ESCROW_VALUE, `${ESCROW_VALUE}<x:note xmlns:x="urn:example:other">n</x:note>`)],
+  ['a value element twice', base.replace(ESCROW_VALUE, '<xdstring-value>a</xdstring-value><xdstring-value>b</xdstring-value>')],
+  ['a temporal value twice', base.replace('<xdtemporal-datetime>2026-12-31T23:59:59Z</xdtemporal-datetime>', '<xdtemporal-datetime>2026-12-31T23:59:59Z</xdtemporal-datetime><xdtemporal-datetime>2027-01-01T00:00:00Z</xdtemporal-datetime>')],
+  ['quantity units twice', base.replace('</xdquantity-units>', '</xdquantity-units><xdquantity-units><xdstring-value>EUR</xdstring-value></xdquantity-units>')],
+  ['a value beside a nested member', base.replace(ESCROW_VALUE, `<xdstring-value>a</xdstring-value><sdc4:ms-${Z}><label>z</label><xdstring-value>b</xdstring-value></sdc4:ms-${Z}>`)],
+  ['a value beside a cluster\'s members', base.replace(TARGET_LABEL, `${TARGET_LABEL}<xdstring-value>x</xdstring-value>`)],
+  ['an Exceptional Value beside a cluster\'s members', base.replace(TARGET_LABEL, `${TARGET_LABEL}<sdc4:ASKU><ev-name>Asked but Unknown</ev-name></sdc4:ASKU>`)],
+  ['text before the elements of a leaf', base.replace(ESCROW_VALUE, `stray${ESCROW_VALUE}`)],
+  ['text after an element of a leaf', base.replace(ESCROW_VALUE, `${ESCROW_VALUE}stray`)],
+  ['text inside an adapter', base.replace(ADAPTER, `${ADAPTER}stray`)],
+  ['text beside a cluster\'s members', base.replace(TARGET_LABEL, `${TARGET_LABEL}stray`)],
+  ['CDATA text beside the elements', base.replace(ESCROW_VALUE, `${ESCROW_VALUE}<![CDATA[x]]>`)],
+  ['an element inside a value', base.replace(ESCROW_VALUE, '<xdstring-value>a<b/>c</xdstring-value>')],
+  ['an element inside a quantity value', base.replace('<xdquantity-value>1250.00</xdquantity-value>', '<xdquantity-value>1250.00<b/></xdquantity-value>')],
+];
+
+for (const [why, xml] of refusedInsideAMember) {
+  test(`refused inside a member: ${why}`, () => {
+    assert.throws(() => projectCondition(xml, CLUSTER), ConditionError);
+  });
+}
+
+test('whitespace beside the elements, comments and processing instructions are not text', () => {
+  const ok = projectCondition(base, CLUSTER);
+  for (const spaced of [
+    base.replace(ESCROW_VALUE, `\n\t ${ESCROW_VALUE} 　\n`),
+    base.replace(ESCROW_VALUE, `<!-- c -->${ESCROW_VALUE}<?pi x?>`),
+  ]) {
+    assert.deepEqual(projectCondition(spaced, CLUSTER), ok);
+  }
+  // Python's str.strip() does not take U+FEFF as whitespace, so neither does this.
+  assert.throws(() => projectCondition(base.replace(ESCROW_VALUE, `${ESCROW_VALUE}﻿`), CLUSTER), ConditionError);
+});
+
+test('quantity units keep their own elements', () => {
+  assert.deepEqual((projectCondition(base, CLUSTER).terms as any).j7gqxvhmv9gj8vm1waato9b3, { value: '1250.00', units: 'USD' });
+});
+
+/** A record whose escrow value is an internal entity, declared in a DOCTYPE. */
+const withEntity = () => `<?xml version="1.0"?><!DOCTYPE dm [<!ENTITY e "expanded">]>${base.replace('>42<', '>&e;<').split('?>').slice(1).join('?>')}`;
+
+/** UTF-16 bytes, with or without a byte order mark; little- or big-endian. */
+function utf16(text: string, { bom, bigEndian }: { bom: boolean; bigEndian: boolean }): Uint8Array {
+  const units = Array.from({ length: text.length }, (_, i) => text.charCodeAt(i));
+  if (bom) units.unshift(0xfeff);
+  const out = new Uint8Array(units.length * 2);
+  units.forEach((u, i) => {
+    out[2 * i + (bigEndian ? 0 : 1)] = u >> 8;
+    out[2 * i + (bigEndian ? 1 : 0)] = u & 0xff;
+  });
+  return out;
+}
+
+for (const bom of [true, false]) {
+  for (const bigEndian of [false, true]) {
+    test(`a declaration in UTF-16 (${bigEndian ? 'BE' : 'LE'}, ${bom ? 'with' : 'without'} a byte order mark) is refused rather than read`, () => {
+      assert.throws(() => projectCondition(utf16(withEntity(), { bom, bigEndian }), CLUSTER), ConditionError);
+      // Without the declaration too: only UTF-8 is read.
+      assert.throws(() => projectCondition(utf16(base, { bom, bigEndian }), CLUSTER), ConditionError);
+    });
+  }
+}
+
+test('a declaration is refused in UTF-8, as a string and as bytes', () => {
+  assert.throws(() => projectCondition(withEntity(), CLUSTER), /DOCTYPE or entity/);
+  assert.throws(() => projectCondition(new TextEncoder().encode(withEntity()), CLUSTER), /DOCTYPE or entity/);
+  assert.throws(() => parseConditionRecord('<!DOCTYPE dm><dm/>'), /DOCTYPE or entity/);
+});
+
+test('a NUL is refused, and so is another declared encoding', () => {
+  assert.throws(() => projectCondition(base.replace('>42<', '>4\u00002<'), CLUSTER), /NUL/);
+  assert.throws(() => projectCondition(base.replace("encoding='UTF-8'", "encoding='UTF-16'"), CLUSTER), /encoding/);
+  assert.throws(() => projectCondition(base.replace("encoding='UTF-8'", "encoding=''"), CLUSTER), /encoding/);
+  assert.deepEqual(projectCondition(base.replace("encoding='UTF-8'", "encoding='utf8'"), CLUSTER), projectCondition(base, CLUSTER));
+});
+
+test('UTF-8 with a byte order mark is read, as bytes and as a string', () => {
+  const ok = projectCondition(base, CLUSTER);
+  assert.deepEqual(projectCondition(new Uint8Array([0xef, 0xbb, 0xbf, ...new TextEncoder().encode(base)]), CLUSTER), ok);
+  assert.deepEqual(projectCondition('﻿' + base, CLUSTER), ok);
 });
 
 const cli = (...args: string[]) =>

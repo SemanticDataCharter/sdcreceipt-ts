@@ -7,7 +7,7 @@
  *   sdcreceipt-ts settle PAYLOAD --target-state S --condition JSON --party URI --party URI
  *                        [--current-state S] [--previous ID] [--endpoint URL] [--out FILE]
  *   sdcreceipt-ts condition RECORD --cluster CT_ID [--out FILE] [--canonical]
- *   sdcreceipt-ts mcp [--key FILE --key-id URI] [--endpoint URL [--token T]]
+ *   sdcreceipt-ts mcp [--key FILE --key-id URI --issuer-keys FILE...] [--endpoint URL [--token T]]
  *
  * With no command, or with `mcp`, the MCP stdio server starts: an MCP registry client runs
  * `npx sdcreceipt-ts mcp`. Key documents are given in a role on the command line, never taken from
@@ -35,8 +35,9 @@ const USAGE = `usage: sdcreceipt-ts [mcp | verify | settle | condition | --versi
   condition RECORD --cluster CT_ID [--out FILE] [--canonical]
       Project a Settlement Condition record (sdc-settlement-condition/1) and print its condition_hash. Does not validate
       the record. --out writes the projection, to settle with as --condition; --canonical prints its RFC 8785 text too.
-  mcp [--key FILE --key-id URI] [--endpoint URL [--token T]]
-      The MCP stdio server (JSON-RPC 2.0 on stdin). With a key and an identity it can sign triggers; with an
+  mcp [--key FILE --key-id URI --issuer-keys FILE...] [--endpoint URL [--token T]]
+      The MCP stdio server (JSON-RPC 2.0 on stdin). With a key, an identity and the issuer's key document (each
+      Receipt is checked against it before signing) it can sign triggers; with an
       issuer endpoint and a token (--token or SDCRECEIPT_TOKEN) it can settle.
 `;
 
@@ -250,9 +251,21 @@ async function main(argv: string[]): Promise<number> {
   if (command === undefined || command === 'mcp') {
     const { values } = parseArgs({
       args: rest,
-      options: { key: { type: 'string' }, 'key-id': { type: 'string' }, endpoint: { type: 'string' }, token: { type: 'string' } },
+      options: {
+        key: { type: 'string' },
+        'key-id': { type: 'string' },
+        'issuer-keys': { type: 'string', multiple: true },
+        endpoint: { type: 'string' },
+        token: { type: 'string' },
+      },
     });
-    await configureFromOptions({ key: values.key, keyId: values['key-id'], endpoint: values.endpoint, token: values.token });
+    await configureFromOptions({
+      key: values.key,
+      keyId: values['key-id'],
+      issuerKeys: values['issuer-keys'],
+      endpoint: values.endpoint,
+      token: values.token,
+    });
     if (command === undefined && process.stdin.isTTY) {
       process.stderr.write('sdcreceipt-ts: MCP server reading JSON-RPC 2.0 on stdin (--help for options, Ctrl-D to stop)\n');
     }

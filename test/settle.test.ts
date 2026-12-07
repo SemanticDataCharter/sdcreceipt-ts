@@ -143,7 +143,7 @@ test('MCP settle: offered only with an issuer; posts only to it; a refusal is a 
   configure({ issuerEndpoint: `${base}/deny`, issuerToken: TOKEN });
   const denied = await call('settle', settleArgs);
   assert.equal(denied.body.decision, 'DENY');
-  assert.match(denied.body.hint, /accepts no triggers/);
+  assert.match(denied.body.user_text.hint, /accepts no triggers/);
 
   configure({ issuerEndpoint: `${base}/401`, issuerToken: TOKEN });
   const unauthorized = await call('settle', settleArgs);

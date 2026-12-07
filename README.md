@@ -66,12 +66,19 @@ A key marked `revoked` fails any signature it made.
 ### Signing a trigger (the party side)
 
 ```ts
-import { generateKey, keyDocument, signTrigger } from 'sdcreceipt-ts';
+import { generateKey, keyDocument, loadKeySet, signTrigger } from 'sdcreceipt-ts';
 
 const { privateKey, publicKey } = await generateKey();          // ECDSA P-256 (ES256)
 const published = await keyDocument(publicKey, myKeyId);         // publish this at your key_id
-const trigger = await signTrigger(privateKey, receipt, myKeyId); // returned, never submitted
+const issuerKeys = await loadKeySet(issuerKeyDocument);          // the issuer's published key document
+const trigger = await signTrigger(privateKey, receipt, myKeyId, { issuerKeys }); // returned, never submitted
 ```
+
+The Receipt is checked against the issuer's key document first (`checkIssued`): its shape and
+version, `receipt_hash`, and every issuer signature with its key's status and window. One that does
+not verify, or whose decision is `DENY`, is refused, and `receipt_id` and `condition_hash` are read
+from the Receipt that verified. Omitting `issuerKeys` signs without the check and emits a
+`DeprecationWarning`; it will be required in 5.0.
 
 Keys exchange as PKCS#8 and SPKI PEM (`privateKeyPem`, `loadPrivateKey`), the files sdcreceipt reads
 and writes. Triggers move both ways: sdcreceipt verifies a trigger signed here, and this library
@@ -127,8 +134,10 @@ const [hash] = conditionHash(recordXml, 'eid1kx2nx04u3okbo18vqrks');         // 
 
 It does not validate the record: validate it against its published model first (an XSD 1.1
 validator, such as `sdcvalidate`), because the model is what enforces the per-kind rules. A DOCTYPE,
-a cluster absent or present twice, and a term with neither a value nor an Exceptional Value are
-refused. A port of sdcreceipt 4.5.0 `condition`, held to the conformance kit 1.3 condition cases.
+a record that is not UTF-8, a cluster absent or present twice, and a term with neither a value nor
+an Exceptional Value are refused. So is what the schema does not allow inside a member: text beside
+its elements, an element from another namespace, a value element twice or with elements inside it,
+and nested members beside a value. A port of sdcreceipt 4.7.0 `condition`, held to the conformance kit 1.4 condition cases.
 
 ### Decision tables and governance Receipts
 
@@ -191,9 +200,23 @@ The MCP server speaks JSON-RPC 2.0 over stdio, as sdcreceipt's own server does.
 | Tool | What it does |
 |---|---|
 | `verify_receipt` | Every check, with each result; no network, no account. `party_keys` takes one document or one per party, `chain` the earlier Receipts you hold; `trigger_signatures_checked` and `chain_checked` name what did not run |
-| `sign_trigger` | Signs as the identity the server was started with (`mcp --key FILE --key-id URI`); offered only then; returns the trigger unsubmitted |
+| `sign_trigger` | Signs as the identity the server was started with (`mcp --key FILE --key-id URI --issuer-keys FILE`), after checking the Receipt against the issuer's key document; offered only then; returns the trigger unsubmitted |
 | `settle` | Asks the issuer the server was started with (`mcp --endpoint URL`, token in `--token` or `SDCRECEIPT_TOKEN`) to issue a Receipt; offered only then. A refused transition comes back as a result, with the states that would work |
 | `condition_hash` | A Settlement Condition record's projection, its RFC 8785 text and `condition_hash`; local, always offered |
+
+Text in a result that came from the arguments or the issuer (check details, issuer errors and
+hints) is quoted under `user_text`, each value cut to 500 characters with the cut fields listed
+under `truncated`, and the result opens with a `notice` saying so. Ids, hashes, states and check
+names stay in place; `receipt`, `trigger`, `projection` and `canonical` are returned whole. A tool
+error is `Tool execution error: ` and the message as a JSON string, then the same kind of notice.
+Both follow sdcreceipt's `quote`.
+
+`sign_trigger` needs `--key`, `--key-id` and `--issuer-keys`, the issuer's published key document
+(repeat the flag for more than one; a key_id two documents claim is refused). Each Receipt, bare or
+in the issuer's response, is checked against it before signing: one whose issuer signatures do not
+verify, or whose decision is `DENY` (in the Receipt or in the response around it), is refused. The
+issuer keys are fixed at start-up, like the signing key; no call can supply its own. Started with
+`--key` and no `--issuer-keys`, the server says so on stderr and does not offer `sign_trigger`.
 
 No tool takes a URL. The signing key, the identity and the issuer endpoint are fixed at start-up,
 never passed per call. It is registered in the MCP registry as
