@@ -20,6 +20,7 @@ import { ConditionError, conditionHash, project } from './condition.js';
 import { strictParse } from './json.js';
 import { KeyError, KeySet, loadKeySet } from './keys.js';
 import { loadPrivateKey, PartyError, signTrigger } from './party.js';
+import { errorText, withNotice } from './quote.js';
 import { checkEndpoint, checkIdempotencyKey, newIdempotencyKey, settle, SettleError, SettleRejected, splitResponse } from './settle.js';
 import { CHAIN_CEILING, verify, verifyChain } from './verify.js';
 
@@ -391,10 +392,11 @@ export async function handle(request: unknown): Promise<object | null> {
       if (!handler || !offered(name)) return failure(id, -32601, `Unknown tool: ${name}`);
       if (!isObject(args)) return response(id, toolResult('Tool execution error: arguments must be a JSON object.', true));
       try {
-        return response(id, toolResult(JSON.stringify(await handler(args))));
+        // Text that came from the arguments or the issuer is quoted under user_text, behind a notice; see quote.ts.
+        return response(id, toolResult(JSON.stringify(withNotice(await handler(args)))));
       } catch (e) {
         // SEP-1303: input and execution failures are tool errors the calling model can read.
-        if (e instanceof ToolError) return response(id, toolResult(`Tool execution error: ${e.message}`, true));
+        if (e instanceof ToolError) return response(id, toolResult(errorText(e.message), true));
         // Anything else is a defect here, reported without internals.
         return response(
           id,

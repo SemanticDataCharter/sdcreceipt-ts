@@ -2,6 +2,32 @@
 
 ## [Unreleased]
 
+Ports sdcreceipt's stricter inputs and quoted MCP results. No Receipt format change.
+
+### Changed
+
+- **Key documents:** a `verificationMethod` whose id is already held, from `keys` or an earlier
+  `verificationMethod`, is refused, as a repeat inside `keys` already was.
+- **ES256:** `verify` requires the stated key to be on P-256; a key on another curve in a hand-built
+  key map fails with "the stated key is not an ECDSA P-256 key".
+- **`settle`:** a 409 `idempotency_in_progress` is asked again at most 20 times
+  (`IN_PROGRESS_ATTEMPTS`) as well as within the time bound. A `Retry-After` that is empty,
+  unreadable, negative or not finite uses the default wait. Any other failure after the request may
+  have been sent is a `SettleError` naming the idempotency key.
+- **Settlement Condition records:** refused inside a member (and inside the leaf an adapter stands
+  for): text beside its elements, an element from a namespace other than none or SDC4, a value
+  element given twice, a value element other than `xdquantity-units` with elements inside it, and
+  nested members beside a value or an Exceptional Value. A NUL character is refused. A declared
+  encoding other than UTF-8 is refused with its own message, and a leading byte order mark is
+  dropped from a string as it is from bytes. UTF-16 input, with or without a byte order mark, is
+  refused.
+- **MCP results:** text from the arguments or the issuer is quoted under `user_text` (cut to 500
+  characters, cut fields under `truncated`) behind a `notice`; structural tokens and check names stay
+  in place, and `receipt`, `trigger`, `projection` and `canonical` are returned whole. An echoed
+  `notice`, `user_text` or `truncated` key is kept as `echoed_<key>`. A tool error is
+  `Tool execution error: ` with the message as a JSON string (cut to 1000 characters), then a notice.
+  The notices are sdcreceipt's, word for word.
+
 ## [4.3.0] - 2026-12-05
 
 Ports sdcreceipt 4.6.0: settle accepts an Idempotency-Key header. No Receipt format change.

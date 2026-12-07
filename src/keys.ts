@@ -229,7 +229,12 @@ export async function loadKeySet(document: unknown): Promise<KeySet> {
     if (!isObject(method)) continue;
     const pem = method.publicKeyPem;
     const keyId = method.id;
-    if (pem && typeof keyId === 'string') keys.set(keyId, await publicKeyFromPem(pem, keyId));
+    if (pem && typeof keyId === 'string') {
+      // One key_id, one entry, across `keys` and `verificationMethod` alike: a repeat would replace
+      // the earlier key and take over its status and window.
+      if (keys.has(keyId)) throw new KeyError(`Key ${JSON.stringify(keyId)} is listed more than once in one key document.`);
+      keys.set(keyId, await publicKeyFromPem(pem, keyId));
+    }
   }
 
   if (!keys.size) {
