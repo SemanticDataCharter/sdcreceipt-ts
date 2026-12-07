@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [4.4.0] - 2026-12-07
+
 A trigger is signed only for a Receipt that verifies against the issuer's key document. Ports
 sdcreceipt's stricter inputs and quoted MCP results. No Receipt format change.
 
