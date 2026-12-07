@@ -19,9 +19,9 @@ const read = (f: string) => readFileSync(join(KIT, f), 'utf8');
 const manifest = strictParse(read('manifest.json')) as any;
 const cases: any[] = manifest.conditions ?? [];
 
-test('the kit carries the condition cases (1.3)', () => {
-  assert.equal(manifest.version, '1.3');
-  assert.equal(cases.length, 10);
+test('the kit carries the condition cases (1.3, 1.4)', () => {
+  assert.equal(manifest.version, '1.4');
+  assert.equal(cases.length, 15);
 });
 
 for (const c of cases) {

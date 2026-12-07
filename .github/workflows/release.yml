@@ -6,7 +6,7 @@ on:
 
 env:
   # Keep in step with test.yml.
-  KIT_REF: dbf142b3fd351109c64c3f53e0f1327583e5f358
+  KIT_REF: 8ba557bdddecdb5a08a1610803ecdec0938e9c1f
   VECTORS_REF: 396c2bf32755789b563c5cac08da0fde564ae995
 
 jobs:

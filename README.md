@@ -137,7 +137,7 @@ validator, such as `sdcvalidate`), because the model is what enforces the per-ki
 a record that is not UTF-8, a cluster absent or present twice, and a term with neither a value nor
 an Exceptional Value are refused. So is what the schema does not allow inside a member: text beside
 its elements, an element from another namespace, a value element twice or with elements inside it,
-and nested members beside a value. A port of sdcreceipt 4.5.0 `condition`, held to the conformance kit 1.3 condition cases.
+and nested members beside a value. A port of sdcreceipt 4.7.0 `condition`, held to the conformance kit 1.4 condition cases.
 
 ### Decision tables and governance Receipts
 

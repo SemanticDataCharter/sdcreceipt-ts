@@ -10,6 +10,9 @@ with `--issuer-keys`.
 
 ### Changed
 
+- **Conformance kit 1.4:** all 15 condition cases, five of them the refused member shapes. CI pins the
+  kit to sdcreceipt `8ba557b`.
+
 - **Signing a trigger checks the Receipt first**, against the issuer's key document: its shape and
   version, `receipt_hash`, and every issuer signature with its key's status and window. A Receipt
   that does not verify, or whose decision is `DENY`, is refused. `receipt_id` and `condition_hash`
