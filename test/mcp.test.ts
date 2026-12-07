@@ -10,7 +10,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { configure, handle, SERVER_VERSION } from '../src/mcp.js';
 import { NOTICE } from '../src/quote.js';
-import { generateKey, privateKeyPem, strictParse } from '../src/index.js';
+import { generateKey, loadKeySet, privateKeyPem, strictParse } from '../src/index.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
 const KIT = resolve(process.env.SDCRECEIPT_KIT ?? join(here, '..', '..', 'sdcreceipt', 'tests', 'conformance'));
@@ -62,7 +62,7 @@ test('verify_receipt: the kit Receipt verifies with its key documents, and an un
 
 test('sign_trigger signs as the configured identity only, and returns the trigger unsubmitted', async () => {
   const { privateKey } = await generateKey();
-  configure({ signingKeyPem: await privateKeyPem(privateKey), signingKeyId: VENDOR });
+  configure({ signingKeyPem: await privateKeyPem(privateKey), signingKeyId: VENDOR, issuerKeys: await loadKeySet(doc('issuer.json')) });
   const receipt = json('valid-settled.json');
   receipt.settlement.triggers = [];
   const signed = JSON.parse((await call('sign_trigger', { receipt })).text);

@@ -8,7 +8,7 @@ export { verify, verifyChain, chainLinkLabel, contentHash, CHAIN_CEILING, Result
 export type { VerifyOptions, VerifyChainOptions } from './verify.js';
 export { KeySet, KeyError, loadKeySet, assembleKeys, publicKeyFromPem, parseInstant } from './keys.js';
 export type { PublicKey, Alg, Role, KeyWindow } from './keys.js';
-export { generateKey, privateKeyPem, publicKeyPem, loadPrivateKey, keyDocument, publicationPath, signTrigger, PartyError } from './party.js';
+export { generateKey, privateKeyPem, publicKeyPem, loadPrivateKey, keyDocument, publicationPath, signTrigger, checkIssued, ISSUER_CHECKS, PartyError } from './party.js';
 export type { Trigger } from './party.js';
 export {
   settle,

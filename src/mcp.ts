@@ -4,7 +4,8 @@
  * A raw JSON-RPC 2.0 stdio server, one JSON object per line, with no MCP SDK dependency, as
  * sdcreceipt's own server is built. Four tools:
  * - verify_receipt: every check, no network, no account; the caller supplies the key documents;
- * - sign_trigger: offered only when the server was started with a key and an identity;
+ * - sign_trigger: offered only when the server was started with a key, an identity and the issuer's
+ *   key document, which each Receipt is checked against before signing;
  * - settle: offered only when the server was started with an issuer endpoint and a token;
  * - condition_hash: a Settlement Condition record's projection and condition_hash; local, always offered.
  *
@@ -35,6 +36,8 @@ export interface ServerConfig {
   signingKeyPem?: string;
   /** The party key_id this server signs as. */
   signingKeyId?: string;
+  /** The issuer's key document(s). sign_trigger checks a Receipt against these before signing, and is offered only when they are set. */
+  issuerKeys?: KeySet;
   /** The VSL issuer's settle URL. */
   issuerEndpoint?: string;
   /** The API token for that issuer. */
@@ -90,13 +93,15 @@ export const TOOLS = [
   {
     name: 'sign_trigger',
     description:
-      'Sign a trigger for a settlement, as the single identity this server was started with. Signs {condition_hash, receipt_id}, ' +
+      'Sign a trigger for a settlement, as the single identity this server was started with. The Receipt is first checked ' +
+      "against the issuer's key document given at start-up: one that does not verify, or whose decision is DENY, is refused. " +
+      'Signs {condition_hash, receipt_id}, ' +
       'which is fixed before either party signs, so parties can sign alone and in any order while the signature cannot be replayed ' +
       'into another settlement. The identity is not selectable per call: it is whichever --key-id the operator configured, and it ' +
       'must be one of the Receipt\'s listed parties. Returns the signed trigger WITHOUT submitting it: submission is not exposed here.',
     inputSchema: {
       type: 'object',
-      properties: { receipt: { type: 'object', description: 'The Receipt whose settlement is being triggered.' } },
+      properties: { receipt: { type: 'object', description: "The Receipt whose settlement is being triggered, bare or in the issuer's response." } },
       required: ['receipt'],
       additionalProperties: false,
     },
@@ -243,6 +248,12 @@ export const HANDLERS: Record<string, (args: Record<string, unknown>) => Promise
     if (!config.signingKeyPem || !config.signingKeyId) {
       throw new ToolError('This server was started without a signing key, so it can verify but not sign. Restart it with --key <path> --key-id <uri>.');
     }
+    if (!config.issuerKeys?.size) {
+      throw new ToolError(
+        "This server was started without the issuer's key document, so it cannot check a Receipt before signing and will not sign. " +
+          'Restart it with --issuer-keys <file>.',
+      );
+    }
     // Refused rather than ignored: the identity is the operator's decision, made once at start-up.
     if (args.key_id !== undefined && args.key_id !== config.signingKeyId) {
       throw new ToolError(
@@ -258,7 +269,14 @@ export const HANDLERS: Record<string, (args: Record<string, unknown>) => Promise
       throw new ToolError('The signing key this server was started with can no longer be read. The operator should check the server\'s --key.');
     }
     try {
-      const trigger = await signTrigger(key, requireObject(args, 'receipt')!, config.signingKeyId);
+      const { receipt, meta } = splitResponse(requireObject(args, 'receipt')!);
+      // The envelope's own decision is not signed, so it can only add a refusal. The settle response
+      // carries it under governance, the status response at the top.
+      const governance = isObject(meta.governance) ? meta.governance : {};
+      if (governance.decision === 'DENY' || meta.decision === 'DENY') {
+        throw new ToolError("Not signing: the issuer's response says the decision is DENY, and a DENY Receipt accepts no triggers.");
+      }
+      const trigger = await signTrigger(key, receipt, config.signingKeyId, { issuerKeys: config.issuerKeys });
       return {
         trigger,
         submitted: false,
@@ -358,7 +376,7 @@ export async function handle(request: unknown): Promise<object | null> {
   if (typeof method !== 'string') return failure(id, -32600, 'Invalid Request: method must be a string');
   const p = params ?? {};
   if (!isObject(p)) return failure(id, -32600, 'Invalid Request: params must be an object');
-  const canSign = Boolean(config.signingKeyPem && config.signingKeyId);
+  const canSign = Boolean(config.signingKeyPem && config.signingKeyId && config.issuerKeys?.size);
   const canSettle = Boolean(config.issuerEndpoint && config.issuerToken);
   const offered = (tool: string) => tool === 'verify_receipt' || tool === 'condition_hash' || (tool === 'sign_trigger' && canSign) || (tool === 'settle' && canSettle);
 
@@ -389,7 +407,10 @@ export async function handle(request: unknown): Promise<object | null> {
       const args = a ?? {};
       if (typeof name !== 'string') return failure(id, -32602, 'Invalid params: name must be a string');
       const handler = HANDLERS[name];
-      if (!handler || !offered(name)) return failure(id, -32601, `Unknown tool: ${name}`);
+      // sign_trigger with a key but no issuer keys is not listed, yet a call reaches the handler so its
+      // refusal can name --issuer-keys.
+      const callable = offered(name) || (name === 'sign_trigger' && Boolean(config.signingKeyPem && config.signingKeyId));
+      if (!handler || !callable) return failure(id, -32601, `Unknown tool: ${name}`);
       if (!isObject(args)) return response(id, toolResult('Tool execution error: arguments must be a JSON object.', true));
       try {
         // Text that came from the arguments or the issuer is quoted under user_text, behind a notice; see quote.ts.
@@ -435,7 +456,7 @@ export async function runStdio(): Promise<void> {
  * Check the start-up options and bind them, so an operator sees a bad key or endpoint at launch,
  * not an agent mid-task. The token comes from `--token` or SDCRECEIPT_TOKEN.
  */
-export async function configureFromOptions(o: { key?: string; keyId?: string; endpoint?: string; token?: string }): Promise<void> {
+export async function configureFromOptions(o: { key?: string; keyId?: string; issuerKeys?: string[]; endpoint?: string; token?: string }): Promise<void> {
   if (o.key && !o.keyId) throw new Error('--key needs --key-id: a signature is only meaningful with the URI it is attributed to.');
   if (o.keyId && !o.key) throw new Error('--key-id without --key cannot sign anything.');
   const c: ServerConfig = {};
@@ -444,6 +465,25 @@ export async function configureFromOptions(o: { key?: string; keyId?: string; en
     await loadPrivateKey(pem);
     c.signingKeyPem = pem;
     c.signingKeyId = o.keyId;
+    if (!o.issuerKeys?.length) {
+      process.stderr.write(
+        "sdcreceipt-ts: --key without --issuer-keys: sign_trigger is not offered, because a Receipt cannot be checked against the issuer's key document before signing.\n",
+      );
+    }
+  }
+  if (o.issuerKeys?.length) {
+    // Combined as party documents are: a key_id two documents claim is refused, never last-wins.
+    const set = new KeySet();
+    for (const path of o.issuerKeys) {
+      let document: unknown;
+      try {
+        document = strictParse(readFileSync(path, 'utf8'));
+      } catch (e) {
+        throw new Error(`issuer key document ${path}: ${(e as Error).message}`);
+      }
+      set.addDocument(await loadKeySet(document), `issuer document ${path}`);
+    }
+    c.issuerKeys = set;
   }
   if (o.endpoint) {
     checkEndpoint(o.endpoint);
