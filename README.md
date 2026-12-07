@@ -127,8 +127,10 @@ const [hash] = conditionHash(recordXml, 'eid1kx2nx04u3okbo18vqrks');         // 
 
 It does not validate the record: validate it against its published model first (an XSD 1.1
 validator, such as `sdcvalidate`), because the model is what enforces the per-kind rules. A DOCTYPE,
-a cluster absent or present twice, and a term with neither a value nor an Exceptional Value are
-refused. A port of sdcreceipt 4.5.0 `condition`, held to the conformance kit 1.3 condition cases.
+a record that is not UTF-8, a cluster absent or present twice, and a term with neither a value nor
+an Exceptional Value are refused. So is what the schema does not allow inside a member: text beside
+its elements, an element from another namespace, a value element twice or with elements inside it,
+and nested members beside a value. A port of sdcreceipt 4.5.0 `condition`, held to the conformance kit 1.3 condition cases.
 
 ### Decision tables and governance Receipts
 
@@ -194,6 +196,13 @@ The MCP server speaks JSON-RPC 2.0 over stdio, as sdcreceipt's own server does.
 | `sign_trigger` | Signs as the identity the server was started with (`mcp --key FILE --key-id URI`); offered only then; returns the trigger unsubmitted |
 | `settle` | Asks the issuer the server was started with (`mcp --endpoint URL`, token in `--token` or `SDCRECEIPT_TOKEN`) to issue a Receipt; offered only then. A refused transition comes back as a result, with the states that would work |
 | `condition_hash` | A Settlement Condition record's projection, its RFC 8785 text and `condition_hash`; local, always offered |
+
+Text in a result that came from the arguments or the issuer (check details, issuer errors and
+hints) is quoted under `user_text`, each value cut to 500 characters with the cut fields listed
+under `truncated`, and the result opens with a `notice` saying so. Ids, hashes, states and check
+names stay in place; `receipt`, `trigger`, `projection` and `canonical` are returned whole. A tool
+error is `Tool execution error: ` and the message as a JSON string, then the same kind of notice.
+Both follow sdcreceipt's `quote`.
 
 No tool takes a URL. The signing key, the identity and the issuer endpoint are fixed at start-up,
 never passed per call. It is registered in the MCP registry as

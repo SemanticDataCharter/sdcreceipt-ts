@@ -188,6 +188,9 @@ async function verifyEcdsa(key: PublicKey, message: Uint8Array, signature: unkno
   }
   // An ES256 signature or a trigger naming an ML-DSA-65 key must be reported, not crash (Lee, F-05).
   if (key.alg !== 'ES256' || !key.cryptoKey) return 'the stated key is not an ECDSA P-256 key';
+  // A KeySet built by hand, rather than through loadKeySet, can hold a key on another curve; ES256 is P-256 only.
+  const algorithm = key.cryptoKey.algorithm as EcKeyAlgorithm;
+  if (algorithm.name !== 'ECDSA' || algorithm.namedCurve !== 'P-256') return 'the stated key is not an ECDSA P-256 key';
   const ok = await crypto.subtle.verify(
     { name: 'ECDSA', hash: 'SHA-256' },
     key.cryptoKey,

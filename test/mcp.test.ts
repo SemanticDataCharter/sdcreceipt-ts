@@ -9,6 +9,7 @@ import { dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { configure, handle, SERVER_VERSION } from '../src/mcp.js';
+import { NOTICE } from '../src/quote.js';
 import { generateKey, privateKeyPem, strictParse } from '../src/index.js';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -48,6 +49,9 @@ test('verify_receipt: the kit Receipt verifies with its key documents, and an un
   const full = JSON.parse((await call('verify_receipt', { receipt: json('valid-settled.json'), issuer_keys: doc('issuer.json'), party_keys: doc('vendor.json') })).text);
   // Only the vendor's document: the partner's trigger has no key, which is a failure, not a skip.
   assert.equal(full.verified, false);
+  assert.equal(Object.keys(full)[0], 'notice');
+  assert.equal(full.notice, NOTICE);
+  assert.ok(full.checks.every((c: any) => typeof c.user_text.detail === 'string' && !('detail' in c)), 'details are quoted');
   assert.ok(full.failures.some((f: string) => f.startsWith('trigger[')));
   const noParty = JSON.parse((await call('verify_receipt', { receipt: { receipt: json('valid-settled.json') }, issuer_keys: doc('issuer.json') })).text);
   assert.equal(noParty.trigger_signatures_checked, false);

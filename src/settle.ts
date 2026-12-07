@@ -33,6 +33,8 @@ export const IDEMPOTENCY_KEY_MAX = 255;
 export const RETRIES = 3;
 const BACKOFF_MS = [1000, 2000, 4000];
 const RETRY_AFTER_CAP_MS = 30_000;
+/** The most times a 409 "still in progress" is asked again, whatever the waits add up to. */
+export const IN_PROGRESS_ATTEMPTS = 20;
 /** How settle waits between attempts; replaced in tests. */
 export const timing = { sleep: (ms: number) => new Promise<void>((ok) => setTimeout(ok, ms)) };
 
@@ -50,10 +52,17 @@ export function checkIdempotencyKey(key: string): string {
   return trimmed;
 }
 
-function retryAfterMs(value: string | null, fallbackMs: number): number {
-  const seconds = value === null ? NaN : Number(value);
-  const ms = Number.isFinite(seconds) ? seconds * 1000 : fallbackMs;
-  return Math.min(Math.max(ms, 0), RETRY_AFTER_CAP_MS);
+/** A number of seconds as sdcreceipt reads one (`Number` alone would also read "" as 0, and "0x10"). */
+const DECIMAL = /^\s*[+-]?(\d(_?\d)*(\.(\d(_?\d)*)?)?|\.\d(_?\d)*)([eE][+-]?\d(_?\d)*)?\s*$/;
+
+/**
+ * Milliseconds a Retry-After header asks for (the delta form), capped. `fallbackMs` when it is
+ * absent, empty, unreadable, negative or not a finite number.
+ */
+export function retryAfterMs(value: string | null, fallbackMs: number): number {
+  const seconds = value !== null && DECIMAL.test(value) ? Number(value.replace(/_/g, '')) : NaN;
+  const ms = Number.isFinite(seconds) && seconds >= 0 ? seconds * 1000 : fallbackMs;
+  return Math.min(ms, RETRY_AFTER_CAP_MS);
 }
 
 type Json = Record<string, unknown>;
@@ -228,62 +237,79 @@ export async function settle(payload: string, options: SettleOptions): Promise<J
 
   let failures = 0;
   let waitedMs = 0;
-  for (;;) {
-    let response: Response;
-    let raw: string;
-    try {
-      response = await postWithoutRedirects(endpoint, init, timeoutMs);
+  let inProgress = 0;
+  try {
+    return await attempts();
+  } catch (e) {
+    if (e instanceof SettleError) throw e;
+    // Whatever went wrong after the request may have been sent, the caller still needs the key to
+    // recover the first response.
+    throw new SettleError(
+      `Settling at ${endpoint} failed (${(e as Error)?.name ?? 'Error'}: ${(e as Error)?.message ?? String(e)}). ` +
+        `Run it again with the same idempotency key (${key}) to get the first response.`,
+    );
+  }
+
+  async function attempts(): Promise<Json> {
+    for (;;) {
+      let response: Response;
+      let raw: string;
       try {
-        raw = await response.text();
+        response = await postWithoutRedirects(endpoint, init, timeoutMs);
+        try {
+          raw = await response.text();
+        } catch (e) {
+          throw new Unreachable(`Could not reach ${endpoint}: ${(e as Error).message}`);
+        }
       } catch (e) {
-        throw new Unreachable(`Could not reach ${endpoint}: ${(e as Error).message}`);
+        if (!(e instanceof Unreachable)) throw e;
+        if (failures < RETRIES) {
+          await timing.sleep(BACKOFF_MS[failures++]);
+          continue;
+        }
+        throw new SettleError(
+          `${e.message}. Run it again with the same idempotency key (${key}) to get the first response.`,
+        );
       }
-    } catch (e) {
-      if (!(e instanceof Unreachable)) throw e;
-      if (failures < RETRIES) {
-        await timing.sleep(BACKOFF_MS[failures++]);
+
+      let parsed: unknown;
+      try {
+        parsed = JSON.parse(raw);
+      } catch {
+        parsed = undefined;
+      }
+      const code = isObject(parsed) && typeof parsed.code === 'string' ? parsed.code : '';
+
+      if (response.status === 409 && code === 'idempotency_in_progress') {
+        // The first attempt is still running at the issuer; asking again with the same key returns its response.
+        const pause = retryAfterMs(response.headers.get('retry-after'), 5000);
+        // Bounded by count as well as by time: a Retry-After of 0 adds nothing to the time waited.
+        if (inProgress < IN_PROGRESS_ATTEMPTS && waitedMs + pause <= Math.max(timeoutMs, 30_000)) {
+          waitedMs += pause;
+          inProgress++;
+          await timing.sleep(pause);
+          continue;
+        }
+        throw new SettleError(`${endpoint} is still working on this request. Run it again with the same idempotency key (${key}) to get its response.`, code);
+      }
+      if (response.status >= 500 && failures < RETRIES) {
+        await timing.sleep(retryAfterMs(response.headers.get('retry-after'), BACKOFF_MS[failures++]));
         continue;
       }
-      throw new SettleError(
-        `${e.message}. Run it again with the same idempotency key (${key}) to get the first response.`,
-      );
-    }
 
-    let parsed: unknown;
-    try {
-      parsed = JSON.parse(raw);
-    } catch {
-      parsed = undefined;
-    }
-    const code = isObject(parsed) && typeof parsed.code === 'string' ? parsed.code : '';
-
-    if (response.status === 409 && code === 'idempotency_in_progress') {
-      // The first attempt is still running at the issuer; asking again with the same key returns its response.
-      const pause = retryAfterMs(response.headers.get('retry-after'), 5000);
-      if (waitedMs + pause <= Math.max(timeoutMs, 30_000)) {
-        waitedMs += pause;
-        await timing.sleep(pause);
-        continue;
+      const rerun = response.status >= 500 ? ` Run it again with the same idempotency key (${key}) to get the first response.` : '';
+      if (parsed === undefined) throw new SettleError(`${response.status} from ${endpoint}: ${raw.slice(0, 400)}${rerun}`);
+      if (response.ok) {
+        if (!isObject(parsed)) throw new SettleError(`${endpoint} answered with something other than a JSON object.`);
+        return parsed;
       }
-      throw new SettleError(`${endpoint} is still working on this request. Run it again with the same idempotency key (${key}) to get its response.`, code);
+      const error = isObject(parsed) && typeof parsed.error === 'string' ? parsed.error : raw.slice(0, 400);
+      if (response.status === 422 && isObject(parsed) && 'allowed_transitions' in parsed) throw new SettleRejected(parsed);
+      if (response.status === 401) {
+        throw new SettleError(`${endpoint} rejected the token. Issuing is the one function here that needs an account; everything else works without one.`);
+      }
+      if (response.status === 402) throw new SettleError(`Insufficient balance at ${endpoint}: ${error.slice(0, 200)}`, code);
+      throw new SettleError(`${response.status} from ${endpoint}: ${error}${rerun}`, code);
     }
-    if (response.status >= 500 && failures < RETRIES) {
-      await timing.sleep(retryAfterMs(response.headers.get('retry-after'), BACKOFF_MS[failures++]));
-      continue;
-    }
-
-    const rerun = response.status >= 500 ? ` Run it again with the same idempotency key (${key}) to get the first response.` : '';
-    if (parsed === undefined) throw new SettleError(`${response.status} from ${endpoint}: ${raw.slice(0, 400)}${rerun}`);
-    if (response.ok) {
-      if (!isObject(parsed)) throw new SettleError(`${endpoint} answered with something other than a JSON object.`);
-      return parsed;
-    }
-    const error = isObject(parsed) && typeof parsed.error === 'string' ? parsed.error : raw.slice(0, 400);
-    if (response.status === 422 && isObject(parsed) && 'allowed_transitions' in parsed) throw new SettleRejected(parsed);
-    if (response.status === 401) {
-      throw new SettleError(`${endpoint} rejected the token. Issuing is the one function here that needs an account; everything else works without one.`);
-    }
-    if (response.status === 402) throw new SettleError(`Insufficient balance at ${endpoint}: ${error.slice(0, 200)}`, code);
-    throw new SettleError(`${response.status} from ${endpoint}: ${error}${rerun}`, code);
   }
 }
