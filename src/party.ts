@@ -6,8 +6,8 @@
  * publishes one JSON file. Keys are ECDSA P-256 (ES256), exchanged as PKCS#8 and SPKI PEM, the
  * same files sdcreceipt reads and writes.
  */
-import { triggerMessage } from './verify.js';
-import { parseInstant } from './keys.js';
+import { triggerMessage, verify } from './verify.js';
+import { parseInstant, type PublicKey } from './keys.js';
 
 export class PartyError extends Error {
   override name = 'PartyError';
@@ -96,15 +96,82 @@ export interface Trigger {
 }
 
 /**
- * Produce a trigger for a Receipt.
+ * The checks that establish a Receipt as the issuer's, run before a trigger is signed for it. The
+ * trigger and completeness checks are not among them: a settlement awaiting this trigger is not
+ * complete yet. Every `signature[<key_id>]` check counts as well.
+ */
+export const ISSUER_CHECKS = ['shape', 'version', 'receipt_hash', 'signatures', 'signatures.algorithms'] as const;
+
+const isObject = (v: unknown): v is Record<string, any> => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/**
+ * Refuse a Receipt that is not the issuer's, or that accepts no triggers.
+ *
+ * Runs the issuer-side checks of `verify` against the issuer's key document: the shape and
+ * version, `receipt_hash`, and every issuer signature with its key's status and window. A Receipt
+ * whose decision is `DENY` is refused as well, since it accepts no triggers.
+ *
+ * @throws PartyError Naming the first check that failed.
+ */
+export async function checkIssued(receipt: unknown, issuerKeys: Map<string, PublicKey>): Promise<void> {
+  if (!isObject(receipt)) throw new PartyError('A Receipt is a JSON object.');
+  if (!issuerKeys || !issuerKeys.size) throw new PartyError('No issuer keys were given, so the Receipt cannot be checked before signing.');
+  const result = await verify(receipt, { issuerKeys });
+  const issuer = result.checks.filter((c) => (ISSUER_CHECKS as readonly string[]).includes(c.name) || c.name.startsWith('signature['));
+  const failed = issuer.filter((c) => !c.passed);
+  if (failed.length || !issuer.length) {
+    const first = failed[0];
+    throw new PartyError(
+      "Not signing: the Receipt does not verify against the issuer's key document" + (first ? ` (${first.name}: ${first.detail}).` : '.'),
+    );
+  }
+  const governance = receipt.governance;
+  if (isObject(governance) && governance.decision === 'DENY') {
+    throw new PartyError("Not signing: the issuer's decision on this Receipt is DENY, and a DENY Receipt accepts no triggers.");
+  }
+}
+
+let warnedUnchecked = false;
+
+/**
+ * Produce a trigger for a Receipt, after checking the Receipt is the issuer's.
  *
  * Signs `{condition_hash, receipt_id}`. Both are fixed before either party signs, so the parties can
  * sign alone and in any order, while the signature still cannot be replayed into another
  * settlement. WebCrypto's ECDSA signature is already the P1363 r||s pair ES256 requires.
+ *
+ * `options.issuerKeys` is the issuer's published key document, as a KeySet (or any key map). The
+ * Receipt is checked against it first (`checkIssued`), and `receipt_id` and `condition_hash` are
+ * read from the Receipt that verified. Omitting it signs without that check and emits a
+ * DeprecationWarning; it will be required in 5.0.
+ *
+ * @throws PartyError The Receipt does not verify against the issuer keys, its decision is DENY, or
+ *   `keyId` is not a party to this settlement.
  */
-export async function signTrigger(privateKey: CryptoKey, receipt: Record<string, any>, keyId: string): Promise<Trigger> {
-  const settlement = receipt?.settlement;
+export async function signTrigger(
+  privateKey: CryptoKey,
+  receipt: Record<string, any>,
+  keyId: string,
+  options: { issuerKeys?: Map<string, PublicKey> } = {},
+): Promise<Trigger> {
+  const { issuerKeys } = options;
+  if (issuerKeys === undefined) {
+    if (!warnedUnchecked && typeof process !== 'undefined' && typeof process.emitWarning === 'function') {
+      warnedUnchecked = true;
+      process.emitWarning(
+        "signTrigger without issuerKeys signs a Receipt that has not been checked against the issuer's key document. " +
+          'Pass { issuerKeys }; it will be required in 5.0.',
+        { type: 'DeprecationWarning', code: 'SDCRECEIPT_UNCHECKED_TRIGGER' },
+      );
+    }
+  }
+  if (!isObject(receipt)) throw new PartyError('A Receipt is a JSON object.');
+  // A copy, so the values signed are the ones that verified even if the caller's object changes
+  // while the check awaits.
+  if (issuerKeys !== undefined) receipt = structuredClone(receipt);
+  const settlement = receipt.settlement;
   if (!settlement) throw new PartyError('This Receipt has no settlement block to trigger.');
+  if (issuerKeys !== undefined) await checkIssued(receipt, issuerKeys);
   const parties: string[] = settlement.parties ?? [];
   if (!parties.includes(keyId)) {
     throw new PartyError(`${keyId} is not a party to this settlement. Listed parties:\n  ${parties.join('\n  ')}`);

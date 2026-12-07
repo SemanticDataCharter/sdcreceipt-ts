@@ -2,9 +2,27 @@
 
 ## [Unreleased]
 
-Ports sdcreceipt's stricter inputs and quoted MCP results. No Receipt format change.
+A trigger is signed only for a Receipt that verifies against the issuer's key document. Ports
+sdcreceipt's stricter inputs and quoted MCP results. No Receipt format change.
+
+**Operator change:** the MCP server (`sdcreceipt-ts mcp`) offers `sign_trigger` only when started
+with `--issuer-keys`.
 
 ### Changed
+
+- **Signing a trigger checks the Receipt first**, against the issuer's key document: its shape and
+  version, `receipt_hash`, and every issuer signature with its key's status and window. A Receipt
+  that does not verify, or whose decision is `DENY`, is refused. `receipt_id` and `condition_hash`
+  are read from the Receipt that verified.
+  - MCP: `sdcreceipt-ts mcp --issuer-keys FILE` (repeatable; a key_id two documents claim is
+    refused). `sign_trigger` is listed only when the server has both a signing key and issuer keys,
+    and refuses otherwise, naming `--issuer-keys`; issuer keys are not taken per call. Started with
+    `--key` and no `--issuer-keys`, the server says so on stderr. `sign_trigger` also accepts the
+    issuer's response around a Receipt, as `verify_receipt` does, and refuses one whose decision
+    there is `DENY`.
+  - Library: `signTrigger(key, receipt, keyId, { issuerKeys })`. Omitting `issuerKeys` signs without
+    the check and emits a `DeprecationWarning` (once per process); it will be required in 5.0.
+    `checkIssued(receipt, issuerKeys)` and `ISSUER_CHECKS` run the check on their own.
 
 - **Key documents:** a `verificationMethod` whose id is already held, from `keys` or an earlier
   `verificationMethod`, is refused, as a repeat inside `keys` already was.
