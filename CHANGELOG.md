@@ -17,6 +17,8 @@
   check runs.
 - A schema that cannot be compiled (including a `$ref` it cannot resolve locally) or is `$async`
   fails the schema check with a reason instead of stopping the command; nothing is fetched.
+- The `schema` argument's description and the README say to take the schema from a trusted source,
+  never from the Receipt's sender.
 
 ## [4.4.0] - 2026-12-07
 

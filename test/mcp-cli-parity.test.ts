@@ -11,7 +11,7 @@
  */
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { copyFileSync, mkdirSync, mkdtempSync, readFileSync } from 'node:fs';
+import { copyFileSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 import { test } from 'node:test';
@@ -142,4 +142,23 @@ test('a repeated key inside the schema is refused when the message is read', () 
   });
   const response = JSON.parse(run.stdout.trim());
   assert.equal(response.error.code, -32700);
+});
+
+test('the schema description says where the schema must come from', async () => {
+  const { TOOLS } = await import('../src/mcp.js');
+  const description = (TOOLS[0].inputSchema.properties as any).schema.description as string;
+  assert.ok(description.includes('source you trust') && description.includes('never one that came with the Receipt'));
+});
+
+test('the command fails the schema check on an invalid pattern rather than stopping', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'sdcreceipt-schema-'));
+  const path = join(dir, 'schema.json');
+  writeFileSync(path, JSON.stringify({ properties: { receipt_id: { pattern: '(' } } }));
+  const run = spawnSync(
+    process.execPath,
+    ['--import', 'tsx', join(here, '..', 'src', 'cli.ts'), 'verify', join(KIT, 'valid-settled.json'), '--issuer-keys', join(DOCS, 'issuer.json'), '--schema', path],
+    { encoding: 'utf8', input: '' },
+  );
+  assert.equal(run.status, 1, run.stdout + run.stderr);
+  assert.match(run.stdout, /FAIL {2}schema: cannot check/);
 });
