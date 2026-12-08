@@ -350,11 +350,25 @@ export async function verify(receipt: unknown, options: VerifyOptions): Promise<
   if (schema !== undefined) {
     let validate = validators.get(schema);
     if (!validate) {
-      // Formats are annotations, as in sdcreceipt (jsonschema asserts none without a format checker).
-      validate = new Ajv2020({ strict: false, allErrors: true, validateFormats: false }).compile(schema);
+      try {
+        // Formats are annotations, as in sdcreceipt (jsonschema asserts none without a format checker).
+        validate = new Ajv2020({ strict: false, allErrors: true, validateFormats: false }).compile(schema);
+      } catch (e) {
+        // An invalid schema, or a $ref it cannot resolve locally. Nothing is fetched to resolve one
+        // (Ajv loads remote schemas only through compileAsync), so the check could not run: recorded
+        // as failed, never skipped.
+        result.record('schema', false, `cannot check: the schema could not be compiled (${(e as Error).message})`);
+        return result;
+      }
       validators.set(schema, validate);
     }
-    const valid = validate(r) as boolean; // the schema has no $async
+    if ((validate as { $async?: unknown }).$async) {
+      // An $async schema answers with a Promise, which is truthy whatever it settles to; reading it as
+      // a verdict would pass every Receipt. The published schemas are synchronous.
+      result.record('schema', false, 'cannot check: the schema is asynchronous ($async), and its answer is not a verdict');
+      return result;
+    }
+    const valid = validate(r) as boolean;
     const errors = [...(validate.errors ?? [])].sort((a, b) => (a.instancePath < b.instancePath ? -1 : a.instancePath > b.instancePath ? 1 : 0));
     result.record(
       'schema',
