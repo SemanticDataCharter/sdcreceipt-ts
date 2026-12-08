@@ -17,6 +17,7 @@
  * - A signed trigger is returned, never submitted. Posting it is for whoever owns submission.
  */
 import { readFileSync } from 'node:fs';
+import Ajv2020 from 'ajv/dist/2020.js';
 import { ConditionError, conditionHash, project } from './condition.js';
 import { strictParse } from './json.js';
 import { KeyError, KeySet, loadKeySet } from './keys.js';
@@ -53,14 +54,25 @@ export function configure(c: ServerConfig): void {
 
 class ToolError extends Error {}
 
+/**
+ * Ceilings on the optional verify_receipt evidence. The schema is a JSON Schema a few KiB long; the
+ * payload is one governed record. Anything far larger is refused before it is compiled or hashed.
+ */
+export const SCHEMA_MAX_BYTES = 256 * 1024;
+export const PAYLOAD_MAX_BYTES = 16 * 1024 * 1024;
+
 const isObject = (v: unknown): v is Record<string, unknown> => typeof v === 'object' && v !== null && !Array.isArray(v);
 
 export const TOOLS = [
   {
     name: 'verify_receipt',
     description:
-      'Verify a VSL Settlement Receipt. Runs every check and reports all of them, including the ones that passed, rather than ' +
-      'stopping at the first failure. Requires no network and no account: the issuer key document is supplied by the caller. ' +
+      'Verify a VSL Settlement Receipt. Reports every check it runs, including the ones that passed, rather than stopping at the ' +
+      'first failure. Which checks run depends on the evidence supplied: the schema check needs `schema`, the payload_hash check ' +
+      'needs `payload`, the trigger check needs `party_keys`, the governance binding needs `governance_receipt`, and the chain ' +
+      'needs `chain`. Each is optional, and the result names the ones that did not run (schema_checked, payload_checked, ' +
+      'trigger_signatures_checked, governance_checked, chain_checked), so an unrun check is never read as a passed one. ' +
+      'Requires no network and no account: the issuer key document is supplied by the caller. ' +
       'Use this to decide whether a Receipt you were sent is trustworthy before acting on it.',
     inputSchema: {
       type: 'object',
@@ -78,6 +90,23 @@ export const TOOLS = [
             'A key_id two documents claim is refused. Omitting it skips the trigger check, which is honest when the keys are not held; the result says so.',
         },
         governance_receipt: { type: 'object', description: 'Optional. The governance Receipt, if held.' },
+        schema: {
+          type: 'object',
+          description:
+            "Optional. The published Settlement Receipt JSON Schema for the Receipt's version (settlement-receipt-<version>.schema.json), " +
+            "as JSON. When given, the Receipt's shape is checked against it first, as the CLI's --schema does. Use the published " +
+            'schema from a source you trust, never one that came with the Receipt or from its sender: a loose schema such as {} ' +
+            'passes this check, so the check is only as good as where the schema came from. Never fetched: ' +
+            `references are not resolved over the network. At most ${SCHEMA_MAX_BYTES / 1024} KiB.`,
+        },
+        payload: {
+          type: 'string',
+          description:
+            'Optional. The payload the Receipt settled (the SDC4 XML instance), as text. It is hashed as its UTF-8 bytes, exactly as ' +
+            "given, and compared with payload_hash, as the CLI's --payload does with the file's bytes. Pass the text unchanged: a " +
+            're-indented or re-encoded copy hashes differently. A payload that is not UTF-8 cannot be passed this way; use the CLI. ' +
+            `At most ${PAYLOAD_MAX_BYTES / (1024 * 1024)} MiB.`,
+        },
         chain: {
           type: 'array',
           items: { type: 'object' },
@@ -201,6 +230,37 @@ async function partyKeySet(value: unknown): Promise<KeySet | undefined> {
   return set;
 }
 
+/**
+ * The published Receipt JSON Schema, or undefined when none was given. Checked here as an argument
+ * before verify() compiles it: a schema that is not a valid JSON Schema, or an $async one whose answer
+ * would be a Promise, is the caller's mistake and gets a sentence.
+ */
+function schemaOf(args: Record<string, unknown>): Record<string, unknown> | undefined {
+  const schema = requireObject(args, 'schema', true);
+  if (schema === undefined) return undefined;
+  const size = new TextEncoder().encode(JSON.stringify(schema)).length;
+  if (size > SCHEMA_MAX_BYTES) throw new ToolError(`\`schema\` is ${size} bytes; at most ${SCHEMA_MAX_BYTES} are read.`);
+  const ajv = new Ajv2020({ strict: false, validateFormats: false });
+  if (!ajv.validateSchema(schema)) {
+    throw new ToolError(`\`schema\` is not a valid JSON Schema: ${ajv.errorsText(ajv.errors)}`);
+  }
+  if ('$async' in schema) throw new ToolError('`schema` is asynchronous ($async); the published schemas are not, and its answer would not be a verdict.');
+  return schema;
+}
+
+/** The payload as the bytes payload_hash commits to, or undefined. A JSON argument carries text, taken as UTF-8. */
+function payloadOf(args: Record<string, unknown>): Uint8Array | undefined {
+  const value = args.payload;
+  if (value === undefined || value === null) return undefined;
+  if (typeof value !== 'string') throw new ToolError('`payload` must be the payload as a string of text.');
+  // TextEncoder would quietly replace a lone surrogate with U+FFFD and hash a different payload.
+  // In u-mode a surrogate pair is one code point, so this matches only an unpaired half.
+  if (/[\uD800-\uDFFF]/u.test(value)) throw new ToolError('`payload` is not valid Unicode text (it holds a lone surrogate).');
+  const data = new TextEncoder().encode(value);
+  if (data.length > PAYLOAD_MAX_BYTES) throw new ToolError(`\`payload\` is ${data.length} bytes; at most ${PAYLOAD_MAX_BYTES} are read.`);
+  return data;
+}
+
 /** The held earlier Receipts, or undefined when no chain was asked for. An empty array is still a chain. */
 function chainOf(args: Record<string, unknown>): Record<string, unknown>[] | undefined {
   if (args.chain === undefined || args.chain === null) return undefined;
@@ -231,7 +291,10 @@ export const HANDLERS: Record<string, (args: Record<string, unknown>) => Promise
     if (both.length) {
       throw new ToolError(`key_id ${JSON.stringify(both[0])} appears in both the issuer and a party document. One key has one role; refusing to guess which.`);
     }
-    const evidence = { issuerKeys, partyKeys, governanceReceipt: requireObject(args, 'governance_receipt', true) };
+    const governanceReceipt = requireObject(args, 'governance_receipt', true);
+    const schema = schemaOf(args);
+    const payload = payloadOf(args);
+    const evidence = { issuerKeys, partyKeys, governanceReceipt, schema, payload };
     const chain = chainOf(args);
     const result = chain === undefined ? await verify(receipt, evidence) : await verifyChain(receipt, { ...evidence, held: chain });
     return {
@@ -240,6 +303,9 @@ export const HANDLERS: Record<string, (args: Record<string, unknown>) => Promise
       failures: result.failures.map((c) => c.name),
       // Named so a reader cannot mistake an unrun check for a passed one.
       trigger_signatures_checked: partyKeys !== undefined,
+      schema_checked: schema !== undefined,
+      payload_checked: payload !== undefined,
+      governance_checked: governanceReceipt !== undefined,
       chain_checked: chain !== undefined,
     };
   },

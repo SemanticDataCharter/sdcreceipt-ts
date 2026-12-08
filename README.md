@@ -199,7 +199,7 @@ The MCP server speaks JSON-RPC 2.0 over stdio, as sdcreceipt's own server does.
 
 | Tool | What it does |
 |---|---|
-| `verify_receipt` | Every check, with each result; no network, no account. `party_keys` takes one document or one per party, `chain` the earlier Receipts you hold; `trigger_signatures_checked` and `chain_checked` name what did not run |
+| `verify_receipt` | Every check the evidence allows, with each result; no network, no account. `party_keys` takes one document or one per party, `chain` the earlier Receipts you hold, `schema` the published Receipt JSON Schema and `payload` the payload as text (hashed as its UTF-8 bytes), as `--schema` and `--payload` do (take the schema from a source you trust, never from the Receipt's sender: a loose schema such as `{}` passes the check); `schema_checked`, `payload_checked`, `trigger_signatures_checked`, `governance_checked` and `chain_checked` name what did not run |
 | `sign_trigger` | Signs as the identity the server was started with (`mcp --key FILE --key-id URI --issuer-keys FILE`), after checking the Receipt against the issuer's key document; offered only then; returns the trigger unsubmitted |
 | `settle` | Asks the issuer the server was started with (`mcp --endpoint URL`, token in `--token` or `SDCRECEIPT_TOKEN`) to issue a Receipt; offered only then. A refused transition comes back as a result, with the states that would work |
 | `condition_hash` | A Settlement Condition record's projection, its RFC 8785 text and `condition_hash`; local, always offered |
