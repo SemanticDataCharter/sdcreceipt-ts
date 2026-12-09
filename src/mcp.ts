@@ -27,7 +27,7 @@ import { checkEndpoint, checkIdempotencyKey, newIdempotencyKey, settle, SettleEr
 import { CHAIN_CEILING, verify, verifyChain } from './verify.js';
 
 export const SERVER_NAME = 'sdcreceipt-ts';
-export const SERVER_VERSION = '4.4.0';
+export const SERVER_VERSION = '4.5.0';
 /** Newest revision implemented; `initialize` negotiates rather than asserting. */
 export const MCP_PROTOCOL_VERSION = '2025-11-25';
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-11-25'];
