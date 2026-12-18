@@ -118,6 +118,26 @@ the first response; when the retries run out, the error names the key. `--idempo
 the same on the command line, and the MCP tool takes `idempotency_key` and returns the key it used. A refusal from the issuer carries its code on
 `SettleError.code` (for example `idempotency_key_reused`).
 
+**Which key.** An app that settles should hold a **run key** (`sdcstudio_run_...`). SDCStudio's REST
+API refuses a run key, so when `settle` is given one with the default endpoint (or any endpoint whose
+path is `/api/v1/vsl/settle`) it sends the request to the same host's run-time API,
+`/api/v1/runtime/settle`, with `Authorization: Bearer`. A run key pays within its own limits without
+asking anyone. The answer comes back in the same envelope as the REST endpoint's, so `splitResponse`
+and the governance fields read the same; the wallet carries `charged_credits` and `balance_credits`
+there, where the REST endpoint's carries `charged` and `balance`. A **build key**
+(`sdcstudio_build_...`) also works and stays on the REST endpoint, and so does an older `sdcs_...`
+key. An endpoint with any other path is used as you gave it.
+
+**Approvals.** On the REST endpoint, a build key's charge above its approval threshold is not
+made: `settle` throws `ApprovalRequired` (a `SettleError`) carrying `estimatedCostCredits`,
+`approvalId`, `approvalUrl` and `pending`, and nothing is spent. A person approves it, signed in at
+the issuer (the message offers the approval page only when it is on the endpoint's own host). Then
+run the same settle again with the same idempotency key and `approvalId`, which is sent as the
+`SDC-Approval` header, and it is charged once. `--approval-id ID` does the same on the command line,
+and the MCP tool returns `approval_required` as a result and takes `approval_id`. An approval that
+was denied, already used, made for another request or expired is a `SettleError` whose `code` says
+which (`approval_denied`, `approval_used`, `approval_mismatch`, `approval_expired`); nothing is spent.
+
 ### A Settlement Condition as the release condition
 
 When the release condition is a Settlement Condition record (the Business Documents library), every

@@ -30,6 +30,7 @@ export const STRUCTURAL: ReadonlySet<string> = new Set([
   'receipt_id',
   'key_id',
   'idempotency_key',
+  'approval_id',
   'decision',
   'current_state',
   'target_state',
