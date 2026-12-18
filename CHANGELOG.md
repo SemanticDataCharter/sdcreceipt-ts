@@ -2,6 +2,39 @@
 
 ## [Unreleased]
 
+## [4.6.0] - 2026-12-18
+
+SDCStudio 4.34's key types: a run key settles on the run-time API, and a build key's charge above
+its approval threshold waits for a person's approval.
+
+### Added
+- **Run keys** (`sdcstudio_run_...`): `settle` sends a run key given the REST settle path
+  (`/api/v1/vsl/settle`, the default) to the same host's `/api/v1/runtime/settle` with
+  `Authorization: Bearer`, since the REST API refuses a run key. The run-time answer is returned in
+  the REST envelope (`receipt`, `governance` with `decision`, `settleable` and the guidance,
+  `verification`, `wallet` with `charged_credits` and `balance_credits`, `next`), so callers read
+  both the same way. Build keys (`sdcstudio_build_...`) and older `sdcs_...` keys stay on the REST
+  endpoint; an endpoint with any other path is used as given.
+- **Approvals:** `ApprovalRequired` (a `SettleError`) with `approvalUrl`, `approvalId`,
+  `estimatedCostCredits` and `pending`, for a 403 `approval_required` or `approval_pending`. Its
+  message says what it costs, that nothing was spent, where to approve (the page is offered only
+  when it is on the endpoint's host) and to run it again with the same idempotency key and the
+  approval id. `settle` takes `approvalId`, checked before any request and sent as `SDC-Approval`;
+  the command takes `--approval-id`, and the MCP `settle` tool takes `approval_id` and returns
+  `approval_required` as a result.
+- `checkApprovalId`, `settleTarget`, `normalizeRuntimeAnswer` and the path and prefix constants are
+  exported.
+
+### Changed
+- The issuer's error code is read from `code` or `error_type`; a 409 `idempotency_in_progress` is
+  waited out whichever carries it.
+- A run-time 422 whose `said` (or `user_text.said`) holds `allowed_transitions` is a
+  `SettleRejected`, as the REST 422 is.
+- An ended approval (`approval_denied`, `approval_used`, `approval_mismatch`, `approval_expired`) is a
+  `SettleError` that says which and that nothing was spent. Any other 403 carries the issuer's
+  `error` or `detail`, and for a run key on the REST API says a build key is needed there.
+- `approval_id` is a structural field in quoted MCP results (stays in place when it is one token).
+
 ## [4.5.0] - 2026-12-09
 
 MCP `verify_receipt` takes the same optional evidence as the command: the Receipt JSON Schema and the payload.

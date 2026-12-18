@@ -19,8 +19,17 @@ export {
   newIdempotencyKey,
   SettleError,
   SettleRejected,
+  ApprovalRequired,
+  checkApprovalId,
+  settleTarget,
+  normalizeRuntimeAnswer,
   DEFAULT_ENDPOINT,
   IDEMPOTENCY_HEADER,
+  APPROVAL_HEADER,
+  VSL_SETTLE_PATH,
+  RUNTIME_SETTLE_PATH,
+  RUN_KEY_PREFIX,
+  BUILD_KEY_PREFIX,
 } from './settle.js';
 export type { SettleOptions } from './settle.js';
 export { project as projectCondition, conditionHash, parse as parseConditionRecord, ConditionError, PROJECTION as CONDITION_PROJECTION } from './condition.js';

@@ -23,11 +23,11 @@ import { strictParse } from './json.js';
 import { KeyError, KeySet, loadKeySet } from './keys.js';
 import { loadPrivateKey, PartyError, signTrigger } from './party.js';
 import { errorText, withNotice } from './quote.js';
-import { checkEndpoint, checkIdempotencyKey, newIdempotencyKey, settle, SettleError, SettleRejected, splitResponse } from './settle.js';
+import { ApprovalRequired, checkApprovalId, checkEndpoint, checkIdempotencyKey, newIdempotencyKey, settle, SettleError, SettleRejected, splitResponse } from './settle.js';
 import { CHAIN_CEILING, verify, verifyChain } from './verify.js';
 
 export const SERVER_NAME = 'sdcreceipt-ts';
-export const SERVER_VERSION = '4.5.0';
+export const SERVER_VERSION = '4.6.0';
 /** Newest revision implemented; `initialize` negotiates rather than asserting. */
 export const MCP_PROTOCOL_VERSION = '2025-11-25';
 export const SUPPORTED_PROTOCOL_VERSIONS = ['2025-06-18', '2025-11-25'];
@@ -139,7 +139,8 @@ export const TOOLS = [
     name: 'settle',
     description:
       'Ask the configured VSL issuer to validate, govern, attest and sign one exchange, returning a Settlement Receipt. This is ' +
-      'the one tool here that needs an account, and it posts only to the endpoint this server was started with. If the ' +
+      'the one tool here that needs an account, and it posts only to the endpoint this server was started with (with a run ' +
+      "key, to the run-time settle on that endpoint's host). If the " +
       "transition is refused, the result carries the transitions that would have been accepted and the model's full workflow, " +
       'so a second attempt can be informed rather than guessed.',
     inputSchema: {
@@ -167,6 +168,13 @@ export const TOOLS = [
             'Optional, 1 to 255 printable ASCII characters. Sent as the Idempotency-Key header: a repeated request with the same ' +
             'key returns the first response. Supply your own so a retry of this call can reuse it; generated when omitted, and ' +
             'returned in the result and in any error after the retries run out.',
+        },
+        approval_id: {
+          type: 'string',
+          description:
+            'Optional. When a settle costs more than the key\'s approval threshold, the result says approval_required, nothing is ' +
+            'spent, and a person approves it signed in at the issuer. Then call again with the same arguments, the same ' +
+            'idempotency_key and this approval_id. Never approve on the person\'s behalf.',
         },
       },
       required: ['payload', 'target_state', 'condition', 'parties'],
@@ -371,9 +379,14 @@ export const HANDLERS: Record<string, (args: Record<string, unknown>) => Promise
     if (args.idempotency_key !== undefined && typeof args.idempotency_key !== 'string') {
       throw new ToolError('`idempotency_key` must be a string.');
     }
+    if (args.approval_id !== undefined && typeof args.approval_id !== 'string') {
+      throw new ToolError('`approval_id` must be a string.');
+    }
     let key: string;
+    let approvalId: string | undefined;
     try {
       key = args.idempotency_key ? checkIdempotencyKey(args.idempotency_key) : newIdempotencyKey();
+      approvalId = args.approval_id !== undefined ? checkApprovalId(args.approval_id) : undefined;
     } catch (e) {
       throw new ToolError((e as Error).message);
     }
@@ -388,8 +401,30 @@ export const HANDLERS: Record<string, (args: Record<string, unknown>) => Promise
         parties: args.parties as string[],
         previousReceiptId: args.previous_receipt_id as string | undefined,
         idempotencyKey: key,
+        approvalId,
       });
     } catch (e) {
+      // Nothing was spent; a person approves, then the same call runs again with the approval id.
+      if (e instanceof ApprovalRequired) {
+        const result: Record<string, unknown> = {
+          settled: false,
+          approval_required: true,
+          pending: e.pending,
+          idempotency_key: key,
+          approval_id: e.approvalId,
+          estimated_cost_credits: e.estimatedCostCredits,
+          approval_threshold_credits: e.approvalThresholdCredits,
+        };
+        // Offered only when it is on the issuer's own host. This server's own sentence stays apart from it.
+        if (e.approvalUrlOnIssuer) result.approval_url = e.approvalUrl;
+        result.next_step = e.pending
+          ? 'Not approved yet, and nothing was spent. When the person has approved it, call settle again with the same ' +
+            'arguments, the same idempotency_key and approval_id.'
+          : 'Nothing was spent. Show the person estimated_cost_credits; a person approves it, signed in at the issuer ' +
+            "(approval_url, offered only when it is on the issuer's host). Then call settle again with the same arguments, " +
+            'the same idempotency_key and approval_id. Never approve it on their behalf.';
+        return result;
+      }
       // A refused transition is the recoverable failure: returned as a result, so the calling model
       // sees the states that would work, not only a sentence.
       if (e instanceof SettleRejected) {
