@@ -26,6 +26,47 @@ export class SettleError extends Error {
 /** The issuer could not be reached, or stopped answering: worth a retry with the same key. */
 class Unreachable extends SettleError {}
 
+/** SDCStudio's REST settle path, and the run-time API's. */
+export const VSL_SETTLE_PATH = '/api/v1/vsl/settle';
+export const RUNTIME_SETTLE_PATH = '/api/v1/runtime/settle';
+/** A run key: accepted by the run-time API, refused by the REST API. */
+export const RUN_KEY_PREFIX = 'sdcstudio_run_';
+/** A build key: the REST API and the run-time API. Older `sdcs_` keys work as they did. */
+export const BUILD_KEY_PREFIX = 'sdcstudio_build_';
+
+/** The header that carries a person's approval of a charge above a build key's threshold. */
+export const APPROVAL_HEADER = 'SDC-Approval';
+const APPROVAL_ID = /^[A-Za-z0-9_.:@+-]{1,128}$/;
+/** An approval the issuer will not spend: each ends the approval, and nothing was spent. */
+const ENDED_APPROVALS: Record<string, string> = {
+  approval_denied: 'was denied',
+  approval_used: 'has already been used',
+  approval_mismatch: 'does not match this request',
+  approval_expired: 'has expired',
+};
+
+/** An approval id as the issuer issues one: 1 to 128 of A-Z a-z 0-9 _ . : @ + -. Checked before any request. */
+export function checkApprovalId(id: string): string {
+  if (!APPROVAL_ID.test(id)) {
+    throw new SettleError('The approval id must be 1 to 128 characters of A-Z, a-z, 0-9 and _ . : @ + -, as the issuer gave it.', 'approval_id_invalid');
+  }
+  return id;
+}
+
+/**
+ * Where a settle goes, and whether that is the run-time API. A run key sent to the REST settle
+ * path goes to the same origin's run-time settle instead, because the REST API refuses a run key.
+ * Any other path is used as the caller gave it.
+ */
+export function settleTarget(endpoint: string, token: string): { url: string; runtime: boolean } {
+  const parts = new URL(endpoint);
+  const path = parts.pathname.replace(/\/+$/, '');
+  if (token.startsWith(RUN_KEY_PREFIX) && path === VSL_SETTLE_PATH) {
+    return { url: `${parts.origin}${RUNTIME_SETTLE_PATH}`, runtime: true };
+  }
+  return { url: endpoint, runtime: path === RUNTIME_SETTLE_PATH };
+}
+
 /** The header settle accepts; a repeated request with the same key returns the first response. */
 export const IDEMPOTENCY_HEADER = 'Idempotency-Key';
 export const IDEMPOTENCY_KEY_MAX = 255;
@@ -67,6 +108,117 @@ export function retryAfterMs(value: string | null, fallbackMs: number): number {
 
 type Json = Record<string, unknown>;
 const isObject = (v: unknown): v is Json => typeof v === 'object' && v !== null && !Array.isArray(v);
+
+/** Fields a quoting issuer adds beside the ones it moved; not part of the answer. */
+const QUOTING = new Set(['user_text', 'truncated', 'notice']);
+
+/**
+ * One section of an issuer's answer (`governance`, `said`), wherever its text was put: in place,
+ * under the section's own `user_text`, or under the answer's `user_text`. undefined when absent.
+ */
+function section(body: Json, name: string): Json | undefined {
+  const top = isObject(body.user_text) ? body.user_text[name] : undefined;
+  const own = body[name];
+  if (!isObject(top) && !isObject(own)) return undefined;
+  const merged: Json = {};
+  if (isObject(top)) Object.assign(merged, top);
+  if (isObject(own)) {
+    if (isObject(own.user_text)) Object.assign(merged, own.user_text);
+    for (const [k, v] of Object.entries(own)) if (!QUOTING.has(k)) merged[k] = v;
+  }
+  return merged;
+}
+
+/** A text field of an answer, in place or under its `user_text`; "" when neither is a string. */
+function text(body: Json, name: string): string {
+  if (typeof body[name] === 'string') return body[name] as string;
+  const moved = isObject(body.user_text) ? body.user_text[name] : undefined;
+  return typeof moved === 'string' ? moved : '';
+}
+
+/** The issuer's error code: `code` on the REST API, `error_type` on the run-time API. */
+function errorCode(body: unknown): string {
+  if (!isObject(body)) return '';
+  if (typeof body.code === 'string') return body.code;
+  return typeof body.error_type === 'string' ? body.error_type : '';
+}
+
+/**
+ * The run-time API's settle answer in the REST API's envelope, so a caller reads both the same
+ * way: `{receipt, governance: {decision, settleable, ...guidance}, verification, wallet, next}`.
+ * The wallet carries the run-time `charged_credits` and `balance_credits`.
+ */
+export function normalizeRuntimeAnswer(body: Json): Json {
+  const guidance = section(body, 'governance') ?? {};
+  const envelope: Json = {
+    receipt: body.receipt,
+    governance: { ...guidance, decision: body.decision ?? guidance.decision, settleable: body.settleable ?? guidance.settleable },
+  };
+  if (body.receipt_id !== undefined) envelope.receipt_id = body.receipt_id;
+  if (body.verification !== undefined) envelope.verification = body.verification;
+  const wallet: Json = {};
+  if (body.charged_credits !== undefined) wallet.charged_credits = body.charged_credits;
+  if (body.balance_credits !== undefined) wallet.balance_credits = body.balance_credits;
+  if (Object.keys(wallet).length) envelope.wallet = wallet;
+  if (body.charged !== undefined) envelope.charged = body.charged;
+  const next = body.next !== undefined ? body.next : isObject(body.user_text) ? body.user_text.next : undefined;
+  if (next !== undefined) envelope.next = next;
+  return envelope;
+}
+
+/**
+ * A charge above the build key's approval threshold: nothing was spent. A person approves it,
+ * signed in at the issuer, and the same request runs again with the same idempotency key and
+ * `approvalId`. `pending` is true when an approval was sent and is not approved yet.
+ */
+export class ApprovalRequired extends SettleError {
+  override name = 'ApprovalRequired';
+  readonly approvalUrl: string;
+  /** True when approvalUrl is on the endpoint's own origin; only then is it offered. */
+  readonly approvalUrlOnIssuer: boolean;
+  readonly approvalId: string;
+  readonly estimatedCostCredits: number | undefined;
+  readonly approvalThresholdCredits: number | undefined;
+  readonly pending: boolean;
+  readonly idempotencyKey: string;
+
+  constructor(body: Json, endpoint: string, idempotencyKey: string, sentApprovalId = '') {
+    const code = errorCode(body);
+    const pending = code === 'approval_pending';
+    const approvalUrl = text(body, 'approval_url');
+    // An id this package would refuse to send is not offered as the one to send.
+    const given = typeof body.approval_id === 'string' && APPROVAL_ID.test(body.approval_id) ? body.approval_id : '';
+    const approvalId = given || sentApprovalId;
+    const cost = typeof body.estimated_cost_credits === 'number' ? body.estimated_cost_credits : undefined;
+    const threshold = typeof body.approval_threshold_credits === 'number' ? body.approval_threshold_credits : undefined;
+    const origin = new URL(endpoint).origin;
+    let onIssuer = false;
+    try {
+      onIssuer = approvalUrl !== '' && new URL(approvalUrl).origin === origin;
+    } catch {
+      onIssuer = false;
+    }
+    const lines: string[] = [];
+    if (pending) lines.push(`Approval ${approvalId || '(no id)'} has not been approved yet. Nothing was spent.`);
+    else {
+      const costs = cost !== undefined ? `This settle costs ${cost} credits` : 'This settle costs more';
+      const above = threshold !== undefined ? `, above this key's approval threshold of ${threshold} credits` : " than this key's approval threshold";
+      lines.push(`${costs}${above}, so a person must approve it. Nothing was spent.`);
+    }
+    if (onIssuer) lines.push(`Approve it, signed in, at ${approvalUrl}`);
+    else if (approvalUrl) lines.push(`The issuer gave ${JSON.stringify(approvalUrl)} as the approval page, which is not on ${origin}; approve it only on ${origin}.`);
+    else lines.push(`Approve it, signed in, at ${origin}.`);
+    lines.push(`Then run it again with the same idempotency key (${idempotencyKey}) and approval id ${approvalId || '(as the issuer gives it)'}.`);
+    super(lines.join(' '), code);
+    this.approvalUrl = approvalUrl;
+    this.approvalUrlOnIssuer = onIssuer;
+    this.approvalId = approvalId;
+    this.estimatedCostCredits = cost;
+    this.approvalThresholdCredits = threshold;
+    this.pending = pending;
+    this.idempotencyKey = idempotencyKey;
+  }
+}
 
 /** The issuer refused the transition, and said what it would have accepted. */
 export class SettleRejected extends SettleError {
@@ -194,6 +346,11 @@ export interface SettleOptions {
    * the call when omitted.
    */
   idempotencyKey?: string;
+  /**
+   * Sent as the SDC-Approval header: the approval id an ApprovalRequired named, once a person has
+   * approved it. Send it with the same request and the same idempotency key.
+   */
+  approvalId?: string;
 }
 
 /**
@@ -215,9 +372,12 @@ export async function settle(payload: string, options: SettleOptions): Promise<J
   }
   if (!token) throw new SettleError('Issuing needs a token. Everything else here does not.');
   if (!isObject(condition)) throw new SettleError('The condition must be a JSON object.');
-  const endpoint = checkEndpoint(options.endpoint ?? DEFAULT_ENDPOINT);
+  const given = checkEndpoint(options.endpoint ?? DEFAULT_ENDPOINT);
+  // A run key goes to the run-time API: the REST API refuses it.
+  const { url: endpoint, runtime } = settleTarget(given, token);
 
   const key = options.idempotencyKey ? checkIdempotencyKey(options.idempotencyKey) : newIdempotencyKey();
+  const approvalId = options.approvalId !== undefined ? checkApprovalId(options.approvalId) : '';
 
   const body: Json = {
     payload,
@@ -231,7 +391,12 @@ export async function settle(payload: string, options: SettleOptions): Promise<J
   // serialized again, would be a different request to the issuer.
   const init: RequestInit = {
     method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Token ${token}`, [IDEMPOTENCY_HEADER]: key },
+    headers: {
+      'Content-Type': 'application/json',
+      Authorization: runtime ? `Bearer ${token}` : `Token ${token}`,
+      [IDEMPOTENCY_HEADER]: key,
+      ...(approvalId ? { [APPROVAL_HEADER]: approvalId } : {}),
+    },
     body: JSON.stringify(body),
   };
 
@@ -278,7 +443,7 @@ export async function settle(payload: string, options: SettleOptions): Promise<J
       } catch {
         parsed = undefined;
       }
-      const code = isObject(parsed) && typeof parsed.code === 'string' ? parsed.code : '';
+      const code = errorCode(parsed);
 
       if (response.status === 409 && code === 'idempotency_in_progress') {
         // The first attempt is still running at the issuer; asking again with the same key returns its response.
@@ -301,14 +466,33 @@ export async function settle(payload: string, options: SettleOptions): Promise<J
       if (parsed === undefined) throw new SettleError(`${response.status} from ${endpoint}: ${raw.slice(0, 400)}${rerun}`);
       if (response.ok) {
         if (!isObject(parsed)) throw new SettleError(`${endpoint} answered with something other than a JSON object.`);
-        return parsed;
+        return runtime ? normalizeRuntimeAnswer(parsed) : parsed;
       }
-      const error = isObject(parsed) && typeof parsed.error === 'string' ? parsed.error : raw.slice(0, 400);
-      if (response.status === 422 && isObject(parsed) && 'allowed_transitions' in parsed) throw new SettleRejected(parsed);
+      const error = (isObject(parsed) && (text(parsed, 'error') || text(parsed, 'detail'))) || raw.slice(0, 400);
+      if (response.status === 422 && isObject(parsed)) {
+        if ('allowed_transitions' in parsed) throw new SettleRejected(parsed);
+        // The run-time API puts the issuer's guidance under `said`, its message and code beside it.
+        const said = section(parsed, 'said');
+        if (said && 'allowed_transitions' in said) throw new SettleRejected({ ...said, error, code });
+      }
       if (response.status === 401) {
         throw new SettleError(`${endpoint} rejected the token. Issuing is the one function here that needs an account; everything else works without one.`);
       }
       if (response.status === 402) throw new SettleError(`Insufficient balance at ${endpoint}: ${error.slice(0, 200)}`, code);
+      if (response.status === 403) {
+        if (isObject(parsed) && (code === 'approval_required' || code === 'approval_pending')) {
+          throw new ApprovalRequired(parsed, endpoint, key, approvalId);
+        }
+        if (code in ENDED_APPROVALS) {
+          throw new SettleError(
+            `The approval ${approvalId || '(sent)'} ${ENDED_APPROVALS[code]}, so ${endpoint} did not settle this request. Nothing was spent.`,
+            code,
+          );
+        }
+        const runKey = (token.startsWith(RUN_KEY_PREFIX) && !runtime) || /run key/i.test(error);
+        const advice = runKey ? ' A run key settles on the run-time API (/api/v1/runtime/settle); the REST endpoint needs a build key.' : '';
+        throw new SettleError(`403 from ${endpoint}: ${error}${advice}`, code);
+      }
       throw new SettleError(`${response.status} from ${endpoint}: ${error}${rerun}`, code);
     }
   }

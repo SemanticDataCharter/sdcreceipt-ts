@@ -20,7 +20,7 @@ import { parseArgs } from 'node:util';
 import { strictParse } from './json.js';
 import { assembleKeys, KeyError, type Role } from './keys.js';
 import { configureFromOptions, runStdio, SERVER_VERSION } from './mcp.js';
-import { checkIdempotencyKey, DEFAULT_ENDPOINT, newIdempotencyKey, payloadCurrentState, settle, SettleError, SettleRejected, splitResponse } from './settle.js';
+import { ApprovalRequired, checkApprovalId, checkIdempotencyKey, DEFAULT_ENDPOINT, newIdempotencyKey, payloadCurrentState, settle, SettleError, SettleRejected, splitResponse } from './settle.js';
 import { verify, verifyChain } from './verify.js';
 
 const USAGE = `usage: sdcreceipt-ts [mcp | verify | settle | condition | --version | --help]
@@ -29,9 +29,11 @@ const USAGE = `usage: sdcreceipt-ts [mcp | verify | settle | condition | --versi
       Run every check of the VSL verification procedure. Exit 0 VERIFIED, 1 NOT VERIFIED, 2 usage.
       --chain: the earlier Receipts held (a directory of *.json, or one file); previous_hash is followed to the head.
   settle PAYLOAD --target-state S --condition JSON --party URI --party URI [--current-state S] [--previous ID]
-         [--endpoint URL] [--idempotency-key KEY] [--out FILE]
-      Ask a VSL issuer to issue a Receipt. Needs a token in SDCRECEIPT_TOKEN. Writes the Receipt to --out or stdout.
+         [--endpoint URL] [--idempotency-key KEY] [--approval-id ID] [--out FILE]
+      Ask a VSL issuer to issue a Receipt. Needs a token in SDCRECEIPT_TOKEN (a run key settles on the run-time API).
+      Writes the Receipt to --out or stdout.
       --idempotency-key: a repeated request with the same key returns the first response (default: a new key per run).
+      --approval-id: a charge a person has approved; run the same command with the same key and this id.
   condition RECORD --cluster CT_ID [--out FILE] [--canonical]
       Project a Settlement Condition record (sdc-settlement-condition/1) and print its condition_hash. Does not validate
       the record. --out writes the projection, to settle with as --condition; --canonical prints its RFC 8785 text too.
@@ -143,6 +145,7 @@ async function cmdSettle(argv: string[]): Promise<number> {
       previous: { type: 'string' },
       endpoint: { type: 'string' },
       'idempotency-key': { type: 'string' },
+      'approval-id': { type: 'string' },
       out: { type: 'string' },
     },
   });
@@ -177,8 +180,10 @@ async function cmdSettle(argv: string[]): Promise<number> {
   // One key per run, reused by every retry inside settle(). Given with --idempotency-key, running the
   // same command again returns the first response.
   let idempotencyKey: string;
+  let approvalId: string | undefined;
   try {
     idempotencyKey = values['idempotency-key'] !== undefined ? checkIdempotencyKey(values['idempotency-key']) : newIdempotencyKey();
+    approvalId = values['approval-id'] !== undefined ? checkApprovalId(values['approval-id']) : undefined;
   } catch (e) {
     throw new UsageError((e as Error).message);
   }
@@ -193,10 +198,16 @@ async function cmdSettle(argv: string[]): Promise<number> {
       parties: values.party ?? [],
       previousReceiptId: values.previous,
       idempotencyKey,
+      approvalId,
     });
   } catch (e) {
     if (e instanceof SettleRejected) {
       process.stderr.write(`${e.explain()}\n`);
+      return 1;
+    }
+    // Not a usage error: the command was right and needs a person's approval first.
+    if (e instanceof ApprovalRequired) {
+      process.stderr.write(`${e.message}\n`);
       return 1;
     }
     if (e instanceof SettleError) throw new UsageError(e.message);
