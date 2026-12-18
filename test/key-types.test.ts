@@ -24,7 +24,7 @@ const RUNTIME_OK = {
   charged: true,
   charged_credits: 3,
   balance_credits: 97,
-  next: { verify: '/api/v1/runtime/receipts/r-2' },
+  next: 'Each party triggers with its own key.',
   governance: { current_state: 'shipped', allowed_transitions: [{ target_state: 'delivered' }] },
   user_text: { governance: { hint: 'Deliver next.' } },
 };
@@ -224,6 +224,18 @@ test('another 403 carries the issuer text, and a run-key refusal says which key 
   err = (await settle(PAYLOAD, { ...OPTIONS, token: BUILD_KEY, endpoint: `${origin}/proxy/settle` }).catch((e) => e)) as SettleError;
   assert.match(err.message, /This is a run key/);
   assert.match(err.message, /A run key settles on the run-time API .* the REST endpoint needs a build key\./);
+
+  // A run key on a custom path that is not the run-time API is told the same, whatever the detail says.
+  steps = [{ status: 403, body: { detail: 'Forbidden.' } }];
+  err = (await settle(PAYLOAD, { ...OPTIONS, token: RUN_KEY, endpoint: `${origin}/proxy/settle` }).catch((e) => e)) as SettleError;
+  assert.match(err.message, /Forbidden\. A run key settles on the run-time API/);
+});
+
+test('an approval id the issuer gives in a shape settle would refuse is not offered', async () => {
+  steps = [{ status: 403, body: { error_type: 'approval_required', approval_id: 'has space', estimated_cost_credits: 40 } }];
+  const err = (await settle(PAYLOAD, { ...OPTIONS, token: BUILD_KEY, endpoint: vsl }).catch((e) => e)) as ApprovalRequired;
+  assert.equal(err.approvalId, '');
+  assert.match(err.message, /approval id \(as the issuer gives it\)/);
 });
 
 test('MCP: approval_id is passed through and approval_required comes back as a result', async () => {
@@ -242,6 +254,9 @@ test('MCP: approval_id is passed through and approval_required comes back as a r
   assert.equal(first.approval_id, 'apv_123');
   assert.equal(first.idempotency_key, 'k-7');
   assert.equal(first.estimated_cost_credits, 40);
+  assert.equal(first.approval_url, undefined); // a URL is issuer text: quoted under user_text, not beside the guidance
+  assert.equal(first.user_text.approval_url, `${origin}/approvals/apv_123`);
+  assert.match(first.next_step, /same idempotency_key and approval_id/); // this server's own sentence, in place
 
   steps = [{ status: 201, body: VSL_OK }];
   const second = JSON.parse((await call({ ...args, approval_id: 'apv_123' })).content[0].text);

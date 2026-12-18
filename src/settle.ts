@@ -29,9 +29,9 @@ class Unreachable extends SettleError {}
 /** SDCStudio's REST settle path, and the run-time API's. */
 export const VSL_SETTLE_PATH = '/api/v1/vsl/settle';
 export const RUNTIME_SETTLE_PATH = '/api/v1/runtime/settle';
-/** A run key: accepted by /mcp and the run-time API only, refused by the REST API. */
+/** A run key: accepted by the run-time API, refused by the REST API. */
 export const RUN_KEY_PREFIX = 'sdcstudio_run_';
-/** A build key: the REST API, /mcp and the run-time API. Older `sdcs_` keys work as they did. */
+/** A build key: the REST API and the run-time API. Older `sdcs_` keys work as they did. */
 export const BUILD_KEY_PREFIX = 'sdcstudio_build_';
 
 /** The header that carries a person's approval of a charge above a build key's threshold. */
@@ -161,7 +161,8 @@ export function normalizeRuntimeAnswer(body: Json): Json {
   if (body.balance_credits !== undefined) wallet.balance_credits = body.balance_credits;
   if (Object.keys(wallet).length) envelope.wallet = wallet;
   if (body.charged !== undefined) envelope.charged = body.charged;
-  if (body.next !== undefined) envelope.next = body.next;
+  const next = body.next !== undefined ? body.next : isObject(body.user_text) ? body.user_text.next : undefined;
+  if (next !== undefined) envelope.next = next;
   return envelope;
 }
 
@@ -185,7 +186,9 @@ export class ApprovalRequired extends SettleError {
     const code = errorCode(body);
     const pending = code === 'approval_pending';
     const approvalUrl = text(body, 'approval_url');
-    const approvalId = typeof body.approval_id === 'string' ? body.approval_id : sentApprovalId;
+    // An id this package would refuse to send is not offered as the one to send.
+    const given = typeof body.approval_id === 'string' && APPROVAL_ID.test(body.approval_id) ? body.approval_id : '';
+    const approvalId = given || sentApprovalId;
     const cost = typeof body.estimated_cost_credits === 'number' ? body.estimated_cost_credits : undefined;
     const threshold = typeof body.approval_threshold_credits === 'number' ? body.approval_threshold_credits : undefined;
     const origin = new URL(endpoint).origin;

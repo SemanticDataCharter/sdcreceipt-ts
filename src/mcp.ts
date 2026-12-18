@@ -410,14 +410,19 @@ export const HANDLERS: Record<string, (args: Record<string, unknown>) => Promise
           settled: false,
           approval_required: true,
           pending: e.pending,
-          error: e.message,
           idempotency_key: key,
           approval_id: e.approvalId,
           estimated_cost_credits: e.estimatedCostCredits,
           approval_threshold_credits: e.approvalThresholdCredits,
         };
-        // Offered only when it is on the issuer's own host; the message says where it pointed otherwise.
+        // Offered only when it is on the issuer's own host. This server's own sentence stays apart from it.
         if (e.approvalUrlOnIssuer) result.approval_url = e.approvalUrl;
+        result.next_step = e.pending
+          ? 'Not approved yet, and nothing was spent. When the person has approved it, call settle again with the same ' +
+            'arguments, the same idempotency_key and approval_id.'
+          : 'Nothing was spent. Show the person estimated_cost_credits; a person approves it, signed in at the issuer ' +
+            "(approval_url, offered only when it is on the issuer's host). Then call settle again with the same arguments, " +
+            'the same idempotency_key and approval_id. Never approve it on their behalf.';
         return result;
       }
       // A refused transition is the recoverable failure: returned as a result, so the calling model
