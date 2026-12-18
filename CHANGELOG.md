@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [4.6.0] - 2026-12-18
+
 SDCStudio 4.34's key types: a run key settles on the run-time API, and a build key's charge above
 its approval threshold waits for a person's approval.
 
