@@ -20,7 +20,7 @@ const manifest = strictParse(read('manifest.json')) as any;
 const cases: any[] = manifest.conditions ?? [];
 
 test('the kit carries the condition cases (1.3, 1.4)', () => {
-  assert.equal(manifest.version, '1.4');
+  assert.equal(manifest.version, '1.5');
   assert.equal(cases.length, 15);
 });
 

@@ -59,8 +59,8 @@ async function run(file: string, withhold: string[] = [], keyDocuments?: { issue
 }
 
 test('the kit is present', () => {
-  assert.equal(manifest.version, '1.4');
-  assert.equal(manifest.vectors.length, 27);
+  assert.equal(manifest.version, '1.5');
+  assert.equal(manifest.vectors.length, 28);
   assert.equal(manifest.key_documents.length, 5);
   assert.equal(manifest.vectors.filter((v: any) => 'chain' in v).length, 6);
   assert.equal(manifest.vectors.filter((v: any) => 'key_documents' in v).length, 4);
