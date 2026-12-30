@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Changed
+- Held to the VSL conformance kit 1.5 (28 vectors). Its ordinary Receipts record a valid payload; until now they
+  said both `valid` and `recovered`, which an issuer never writes, because a recovered record is not valid. The new
+  vector is a Receipt that verifies for a record that is not valid. This package's behavior does not change.
+
 ## [4.6.0] - 2026-12-18
 
 SDCStudio 4.34's key types: a run key settles on the run-time API, and a build key's charge above

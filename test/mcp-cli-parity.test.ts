@@ -85,7 +85,7 @@ async function mcpResult(entry: any) {
 configure({});
 
 test('every vector is covered', () => {
-  assert.equal(manifest.vectors.length, 27);
+  assert.equal(manifest.vectors.length, 28);
 });
 
 for (const entry of manifest.vectors) {
