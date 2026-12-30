@@ -6,7 +6,7 @@ TypeScript, with the same results as
 
 **Conforms to:**
 - the [VSL conformance kit](https://github.com/SemanticDataCharter/sdcreceipt/tree/main/tests/conformance)
-  1.2: all 27 Receipt vectors, each invalid one failing on the check the manifest names (the six
+  1.5: all 28 Receipt vectors, each invalid one failing on the check the manifest names (the six
   chain and four key-window vectors through the library, the command line and the MCP tool), and
   all 5 key-document cases;
 - [sdcgovernance's vectors](https://github.com/SemanticDataCharter/sdcgovernance/tree/main/test-vectors):
